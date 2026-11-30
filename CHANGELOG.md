@@ -58,7 +58,7 @@ Upgrading from 1.0? The database updates itself at start (migrations 0006 to 001
 - Movie and series pages suggest related titles from your library; episode pages show the previous and next episode and where they sit in the season. Series have fanart.
 - Audience scores say which service they came from.
 - The web app updates on its own when titles are added or their metadata or artwork changes, and when progress is saved on another device or in a Jellyfin app.
-- The web app's home page leads with what you were watching, Discover has popular and top rated titles, the player plays the next episode with a countdown, and settings save the same way throughout.
+- The web app’s Home page leads with what you were watching and now includes the Popular Movies and Top Rated Series rows from Discover. Existing Discover bookmarks open Home. The player plays the next episode with a countdown, and settings save the same way throughout.
 - Jellyfin apps browse with correct paging, sorting and filters, and see real metadata: genres, provider links, taglines, cast and crew, and season and episode counts. Collections, person and genre pages, similar titles and recommendations work.
 - Favourites in Jellyfin apps, kept per user, for movies, series, seasons, episodes, people and collections.
 - Jellyfin apps save their audio and subtitle preferences as your Oblecto preferences, and keep their display settings per user and app.

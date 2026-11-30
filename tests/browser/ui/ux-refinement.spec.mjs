@@ -72,16 +72,21 @@ test('@desktop @phone Home uses Next Up, then silently falls back when SQLite re
   await expect(page.getByText('Could not load next up.')).toHaveCount(0)
 })
 
-test('@desktop @phone Discover has dedicated popular and rated shelves', async ({ page }) => {
-  await boot(page, '/discover', async (route, url) => {
-    if (url.pathname === '/movies/list/popularity') { await reply(route, [movie]); return true }
-    if (url.pathname === '/series/list/siteRating') { await reply(route, [{ id: 8, seriesName: 'Rated Show' }]); return true }
+test('@desktop @phone Home includes scrollable popular movies and top rated series after recent additions', async ({ page }) => {
+  const movies = Array.from({ length: 16 }, (_, i) => ({ id: i + 1, movieName: `Popular movie ${i + 1}` }))
+  const series = Array.from({ length: 16 }, (_, i) => ({ id: i + 1, seriesName: `Rated show ${i + 1}` }))
+  await boot(page, '/', async (route, url) => {
+    if (url.pathname === '/movies/list/popularity') { await reply(route, movies); return true }
+    if (url.pathname === '/series/list/siteRating') { await reply(route, series); return true }
     return false
   })
-  await expect(page.getByRole('heading', { name: 'Popular Movies' })).toBeVisible()
-  await expect(page.getByRole('heading', { name: 'Top Rated Series' })).toBeVisible()
-  await expect(page.getByRole('heading', { name: /Recently Added/ })).toHaveCount(0)
-  await expect(page.getByRole('link', { name: /Popular Films/ })).toBeVisible()
+  await expect(page.locator('.shelf h2')).toHaveText(['Recently Added Movies', 'Popular Movies', 'Top Rated Series'])
+  await expect(page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Discover' })).toHaveCount(0)
+  for (const title of ['Popular Movies', 'Top Rated Series']) {
+    const shelf = page.getByRole('region', { name: title, exact: true })
+    await shelf.getByRole('button', { name: `More titles in ${title}` }).click()
+    await expect(shelf.getByRole('button', { name: `Previous titles in ${title}` })).toBeEnabled()
+  }
 })
 
 test('@desktop @phone Library keeps quick controls visible and counts loaded titles', async ({ page }) => {

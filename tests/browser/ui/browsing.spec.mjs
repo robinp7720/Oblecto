@@ -192,13 +192,19 @@ test('@phone home handles missing artwork, keyboard focus and reduced motion', a
   await page.screenshot({ path: testInfo.outputPath('home-phone.png'), fullPage: true })
 })
 
-test('@desktop Discover empty state is independent of unrelated home errors', async ({ page }) => {
+test('@desktop Discover bookmarks open Home and a failed popular shelf can be retried there', async ({ page }) => {
+  let fails = true
   await boot(page, '/discover', async (route, url) => {
-    if (url.pathname === '/movies/watching') { await reply(route, {}, 500); return true }
     if (url.pathname === '/movies/list/createdAt') { await reply(route, []); return true }
+    if (url.pathname === '/movies/list/popularity') { await reply(route, fails ? {} : [movie], fails ? 500 : 200); return true }
     return false
   })
-  await expect(page.getByText('No titles to discover yet.')).toBeVisible()
+  await expect(page).toHaveURL('/')
+  await expect(page.getByRole('alert')).toContainText('Could not load popular movies.')
+  fails = false
+  await page.getByRole('button', { name: 'Try again' }).click()
+  await expect(page.getByRole('heading', { name: 'Popular Movies' })).toBeVisible()
+  await expect(page.locator('.welcome')).toHaveCount(0)
 })
 
 test('@phone login keeps configured server editable', async ({ page }) => {
