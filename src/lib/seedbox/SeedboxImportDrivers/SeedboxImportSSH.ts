@@ -1,5 +1,4 @@
 import SeedboxImportDriver, { SeedboxListEntry, SeedboxStorageDriverConfig, ProgressCallback } from '../SeedboxImportDriver.js';
-import logger from '../../../submodules/logger/index.js';
 
 import Client from 'ssh2-sftp-client';
 
@@ -22,11 +21,7 @@ export default class SeedboxImportSSH extends SeedboxImportDriver {
     }
 
     async setup(): Promise<void> {
-        try {
-            await this.client.connect(this.connectOptions());
-        } catch (e) {
-            logger.info(e);
-        }
+        await this.client.connect(this.connectOptions());
     }
 
     async list(path: string): Promise<SeedboxListEntry[]> {

@@ -181,10 +181,10 @@ Contracts: [system](API.md#system-maintenance), [status](API.md#status-v1). Sour
 | `GET /api/v1/system/capabilities` | User | None | `{ tools: { guessit, ffmpeg, ffprobe }, movies, tvshows }` provider identifiers/updaters |
 | `POST /api/v1/system/maintenance` | `system.manage` | `{ action, target }`, see supported matrix | **200** `{ success: true, message, job }`; accepted, not completed |
 | `GET /api/v1/system/maintenance/jobs` | `system.manage` | None | Job array, newest first |
-| `POST /api/v1/system/imports` | `system.manage` | `{ type: "movies"/"tvshows", source?: "all"/seedboxName }` | `{ success: true, message }`; default source all; unknown source: 404 |
+| `POST /api/v1/system/imports` | `system.manage` | `{ type: "movies"/"tvshows", source?: "all"/seedboxName }` | `{ success: true, message }`; default source all; unknown source: 404; enabled source unavailable: 503 |
 | `GET /api/v1/status/sessions` | User | None | Caller-owned session diagnostics array; no media tokens |
 | `GET /api/v1/status/clients` | User | None | Caller-owned device array with `user: { id }` |
-| `GET /api/v1/status/seedbox` | `system.manage` | None | `{ seedboxes: [{ name }], queue: { length, running, idle } }` |
+| `GET /api/v1/status/seedbox` | `system.manage` | None | `{ seedboxes: [{ name }], queue: { length, running, idle }, recentErrors: [{ at, seedbox, message }] }` |
 
 ## Federation administration
 

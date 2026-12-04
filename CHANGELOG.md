@@ -8,6 +8,7 @@
 
 - Cleanup keeps catalog entries when a file check fails because of permissions or a storage error.
 - Movie and series browse pages count each matching title once and include titles with missing sort values in both directions.
+- Settings → Seedboxes shows the 20 most recent import errors, including connection failures and unreadable remote directories. Refresh Import Status to see failures that occurred while the page was closed.
 - Seedbox imports queue indexing after the transfer finishes and the file reaches its destination. Failed transfers remain eligible for retry.
 - Web search preserves punctuation in movie, series and episode titles, including slashes, question marks and number signs.
 

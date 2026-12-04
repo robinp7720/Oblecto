@@ -753,7 +753,7 @@ Trigger imports from configured remote seedboxes.
     }
     ```
 
-`source` defaults to `all` and may be a configured seedbox name. `type` is required (`movies` or `tvshows`). Returns 200 `{ "success": true, "message": "Import triggered for 'movies' from 'all'" }`; an unknown named seedbox returns 404. Follow import events/status for progress.
+`source` defaults to `all` and may be a configured seedbox name. `type` is required (`movies` or `tvshows`). Returns 200 `{ "success": true, "message": "Import triggered for 'movies' from 'all'" }`; an unknown named seedbox returns 404. An enabled source that is not loaded returns 503, as does requesting all sources when every enabled seedbox is unavailable. Discovery runs in the background. Follow transfer events for progress and refresh seedbox status for discovery or transfer errors.
 
 ### System Info
 - **Get Info:** `GET /api/v1/system/info`
@@ -823,7 +823,7 @@ Get the authenticated user's connected realtime devices. Scoped to the caller, e
   `state` mirrors the realtime `PlaybackState`; see [REALTIME_API.md](REALTIME_API.md). For a live view, listen for the `devices` event rather than polling this.
 
 ### Seedbox Status
-Get the status of the seedbox importer, including configured seedboxes and import queue statistics.
+Returns the successfully loaded seedboxes, import queue statistics and the 20 most recent errors across seedboxes, newest first. Errors include the seedbox name, UTC timestamp and a message describing the failed operation. The history starts empty at server startup and includes setup failures even when a seedbox could not load.
 
 - **URL:** `/api/v1/status/seedbox`
 - **Method:** `GET`
@@ -834,6 +834,13 @@ Get the status of the seedbox importer, including configured seedboxes and impor
     "seedboxes": [
       {
         "name": "MySeedbox"
+      }
+    ],
+    "recentErrors": [
+      {
+        "at": "2026-01-15T10:30:00.000Z",
+        "seedbox": "MySeedbox",
+        "message": "Could not list /movies: Permission denied"
       }
     ],
     "queue": {

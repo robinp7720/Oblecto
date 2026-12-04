@@ -1,5 +1,4 @@
 import SeedboxImportDriver, { SeedboxListEntry, SeedboxStorageDriverConfig, ProgressCallback } from '../SeedboxImportDriver.js';
-import logger from '../../../submodules/logger/index.js';
 
 import * as ftp from 'basic-ftp';
 
@@ -25,11 +24,7 @@ export default class SeedboxImportFTPS extends SeedboxImportDriver {
     }
 
     async setup(): Promise<void> {
-        try {
-            await this.client.access(this.connectOptions());
-        } catch (e) {
-            logger.info(e);
-        }
+        await this.client.access(this.connectOptions());
     }
 
     async list(path: string): Promise<SeedboxListEntry[]> {

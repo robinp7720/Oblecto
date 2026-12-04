@@ -1,5 +1,4 @@
 import { extname, normalize as normalizePath } from 'path';
-import WarnExtendableError from '../errors/WarnExtendableError.js';
 import logger from '../../submodules/logger/index.js';
 import SeedboxImportFTPS from './SeedboxImportDrivers/SeedboxImportFTPS.js';
 import SeedboxImportSSH from './SeedboxImportDrivers/SeedboxImportSSH.js';
@@ -7,7 +6,7 @@ import SeedboxImportSSH from './SeedboxImportDrivers/SeedboxImportSSH.js';
 import type SeedboxImportDriver from './SeedboxImportDriver.js';
 import type { SeedboxStorageDriverConfig, SeedboxListEntry } from './SeedboxImportDriver.js';
 
-type SeedboxConfig = {
+export type SeedboxConfig = {
     name: string;
     mediaImport: {
         movieDirectory: string;
@@ -41,14 +40,14 @@ export default class Seedbox {
                 return new SeedboxImportSSH(seedboxStorageDriverOptions);
         }
 
-        return new WarnExtendableError('Invalid seedbox storage driver') as unknown as SeedboxImportDriver;
+        throw new Error(`Unsupported seedbox driver '${seedboxStorageDriver}'. Use FTP, FTPS, SFTP or SSH.`);
     }
 
     async setupDriver(): Promise<void> {
         await this.storageDriver.setup();
     }
 
-    async findAll(indexPath: string, fileTypes: string[]): Promise<string[]> {
+    async findAll(indexPath: string, fileTypes: string[], onListError: (path: string, error: unknown) => void): Promise<string[]> {
         logger.debug(`Finding files in ${indexPath}`);
 
         const toIndex: string[] = [];
@@ -64,7 +63,7 @@ export default class Seedbox {
             try {
                 entries = await this.storageDriver.list(current);
             } catch (e) {
-                logger.error(`Failed to list files from remote: ${this.name}`, e);
+                onListError(current, e);
                 continue;
             }
 

@@ -69,19 +69,11 @@ export default (server: Express, oblecto: Oblecto) => {
      * @apiSuccess {Object} status Seedbox status object
      */
     server.get('/api/v1/status/seedbox', authMiddleWare.requiresPermission('system.manage'), (req: Request, res: Response) => {
-        const seedboxes = oblecto.seedboxController.seedBoxes.map(sb => ({
-            name: sb.name,
-            // We can't access enabled state easily from the instance as it's not stored on the class, 
-            // but we know these are the loaded ones.
-            // moviePath: sb.moviePath, // path might be sensitive? usually internal docker path so maybe ok.
-            // seriesPath: sb.seriesPath
-        }));
-
-        const queueStats = oblecto.seedboxController.importQueue.getStats();
-
+        const controller = oblecto.seedboxController;
         res.send({
-            seedboxes,
-            queue: queueStats
+            seedboxes: controller.seedBoxes.map(sb => ({ name: sb.name })),
+            queue: controller.importQueue.getStats(),
+            recentErrors: controller.recentErrors
         });
     });
 };

@@ -157,6 +157,25 @@ test.describe('@desktop settings', () => {
     await expect(page.getByText(/Displayed jobs may be out of date/)).toBeVisible({ timeout: 6000 })
     await expect(page.getByText('Library scan · Movies', { exact: true })).toBeVisible()
   })
+  test('seedbox status can be retried and shows errors from before the page opened', async ({ page }) => {
+    let unavailable = true
+    await boot(page, '/settings/seedboxes', async (route, url) => {
+      if (url.pathname !== '/api/v1/status/seedbox') return false
+      if (unavailable) await reply(route, { error: 'Unavailable' }, 503)
+      else await reply(route, {
+        queue: { idle: true, length: 0, running: 0 },
+        recentErrors: [{ seedbox: 'Remote archive', at: '2026-01-15T10:30:00Z', message: 'Could not list /movies: Permission denied' }]
+      })
+      return true
+    })
+    await expect(page.getByText('Could not load import status: Unavailable')).toBeVisible()
+    unavailable = false
+    await page.getByRole('button', { name: 'Refresh', exact: true }).click()
+    const failure = page.getByRole('listitem').filter({ hasText: 'Remote archive' })
+    await expect(failure).toContainText('Could not list /movies: Permission denied')
+    await expect(page.getByText('Could not load import status: Unavailable')).toHaveCount(0)
+  })
+
   test('seedbox save failure keeps the dialog draft available for retry', async ({ page }) => {
     let fail = true
     await boot(page, '/settings/seedboxes', async (route, url) => {

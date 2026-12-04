@@ -1,4 +1,4 @@
-import Seedbox from './Seedbox.js';
+import Seedbox, { type SeedboxConfig } from './Seedbox.js';
 import logger from '../../submodules/logger/index.js';
 import { File } from '../../models/file.js';
 import Queue from '../queue/index.js';
@@ -13,6 +13,7 @@ export default class SeedboxController {
     public oblecto: Oblecto;
     public seedBoxes: Seedbox[];
     public importQueue: Queue<ImportJobs>;
+    public readonly recentErrors: { at: string; seedbox: string; message: string }[] = [];
     private poller?: NodeJS.Timeout;
     private starting?: Promise<void>;
     private polling?: Promise<void>;
@@ -60,8 +61,8 @@ export default class SeedboxController {
 
     private poll(): Promise<void> {
         this.polling ??= (async () => {
-            await this.importAllEpisodes();
-            await this.importAllMovies();
+            await this.discover('tvshows');
+            await this.discover('movies');
         })().finally(() => { this.polling = undefined; });
         return this.polling;
     }
@@ -81,14 +82,35 @@ export default class SeedboxController {
         return this.closing;
     }
 
-    async addSeedbox(seedboxConfig: ConstructorParameters<typeof Seedbox>[0]): Promise<void> {
-        const newSeedbox = new Seedbox(seedboxConfig);
+    private reportError(seedbox: Seedbox | SeedboxConfig, operation: string, error: unknown): string {
+        const options = seedbox instanceof Seedbox ? seedbox.storageDriver.config : seedbox.storageDriverOptions;
+        const reason = typeof error === 'object' && error !== null && 'message' in error ? error.message : error;
+        const detail = `${operation}: ${typeof reason === 'string' && reason.trim() ? reason : 'Unknown error'}`;
+        const message = options?.password ? detail.replaceAll(options.password, '[redacted]') : detail;
+        const name = seedbox.name || options?.host || 'Unnamed seedbox';
+        this.recentErrors.unshift({
+            at: new Date().toISOString(), seedbox: name, message
+        });
+        if (this.recentErrors.length > 20) this.recentErrors.pop();
+        logger.error(`Seedbox '${name}': ${message}`);
+        return message;
+    }
 
-        // Own the connection even if its setup fails partway through.
-        this.seedBoxes.push(newSeedbox);
-        await newSeedbox.setupDriver();
-
-        logger.debug( `Loaded seedbox ${seedboxConfig.name}`);
+    async addSeedbox(config: SeedboxConfig): Promise<void> {
+        let seedbox: Seedbox | undefined;
+        try {
+            seedbox = new Seedbox(config);
+            await seedbox.setupDriver();
+            this.seedBoxes.push(seedbox);
+            logger.debug(`Loaded seedbox ${config.name}`);
+        } catch (error) {
+            this.reportError(config, `Could not initialize ${config.storageDriver} seedbox`, error);
+            try {
+                await seedbox?.storageDriver.close();
+            } catch (closeError) {
+                this.reportError(config, 'Could not close connection after setup failed', closeError);
+            }
+        }
     }
 
     /**
@@ -124,11 +146,15 @@ export default class SeedboxController {
             }
         };
 
+        const directory = dirname(destination);
+        let operation = `Could not create destination directory ${directory}`;
         try {
-            await mkdir(dirname(destination), { recursive: true });
+            await mkdir(directory, { recursive: true });
             // Add a suffix to the file while downloading to prevent potential errors while running an import
             // and also to know if a file was successfully downloaded or not
+            operation = `Could not download ${origin} to ${destination}`;
             await seedbox.storageDriver.copy(origin, destination + '.oblectoimport', progressCallback);
+            operation = `Could not move completed download to ${destination}`;
             await rename(destination + '.oblectoimport', destination);
 
             logger.info( `${origin} successfully downloaded`);
@@ -140,16 +166,16 @@ export default class SeedboxController {
                 destination
             });
         } catch (e) {
-            logger.error( `Could not download ${origin}:`, e);
+            const message = this.reportError(seedbox, operation, e);
 
             this.oblecto.realTimeController.broadcast('seedbox', {
                 event: 'import_error',
                 seedbox: seedbox.name,
                 origin,
                 destination,
-                error: (e as Error).message
+                error: message
             });
-            throw e;
+            throw new Error(message, { cause: e });
         }
     }
 
@@ -187,12 +213,14 @@ export default class SeedboxController {
         return !await this.fileAlreadyImported(filePath);
     }
 
-    /**
-     *
-     * @param seedbox
-     */
+    private findVideos(seedbox: Seedbox, directory: string): Promise<string[]> {
+        return seedbox.findAll(directory, this.oblecto.config.fileExtensions.video, (path, error) => {
+            this.reportError(seedbox, `Could not list ${path}`, error);
+        });
+    }
+
     async importMovies(seedbox: Seedbox): Promise<void> {
-        const files = await seedbox.findAll(seedbox.moviePath, this.oblecto.config.fileExtensions.video);
+        const files = await this.findVideos(seedbox, seedbox.moviePath);
 
         for (const file of files) {
             // Many packs include sample files.
@@ -207,7 +235,7 @@ export default class SeedboxController {
             try {
                 movie_match = await this.oblecto.movieIndexer.matchFile(file);
             } catch (e) {
-                logger.info( `Could not identify ${file}`);
+                this.reportError(seedbox, `Could not identify movie ${file}`, e);
                 continue;
             }
 
@@ -227,7 +255,7 @@ export default class SeedboxController {
             const library = this.oblecto.config.movies.directories[0];
 
             if (!library) {
-                logger.warn(`Not importing ${basename(file)} from ${seedbox.name}: no movie library is configured`);
+                this.reportError(seedbox, `Could not import ${file}`, 'No movie library is configured');
                 return;
             }
 
@@ -252,7 +280,7 @@ export default class SeedboxController {
      * @param seedbox
      */
     async importEpisodes(seedbox: Seedbox): Promise<void> {
-        const files = await seedbox.findAll(seedbox.seriesPath, this.oblecto.config.fileExtensions.video);
+        const files = await this.findVideos(seedbox, seedbox.seriesPath);
 
         for (const file of files) {
             // Many packs include sample files.
@@ -266,6 +294,7 @@ export default class SeedboxController {
             try {
                 identification = await this.oblecto.seriesIndexer.identify(file);
             } catch (e) {
+                this.reportError(seedbox, `Could not identify episode ${file}`, e);
                 continue;
             }
 
@@ -278,7 +307,7 @@ export default class SeedboxController {
             const library = this.oblecto.config.tvshows.directories[0];
 
             if (!library || !identification.series.seriesName) {
-                logger.warn(`Not importing ${basename(file)} from ${seedbox.name}: ${library ? 'the series has no name' : 'no TV library is configured'}`);
+                this.reportError(seedbox, `Could not import ${file}`, library ? 'The series has no name' : 'No TV library is configured');
                 continue;
             }
 
@@ -298,13 +327,14 @@ export default class SeedboxController {
         }
     }
 
-    async importAllMovies(): Promise<void> {
-        for (const seedbox of this.seedBoxes) {
-            await this.importMovies(seedbox);
+    async discover(type: 'movies' | 'tvshows', sources = this.seedBoxes): Promise<void> {
+        for (const seedbox of sources) {
+            try {
+                if (type === 'movies') await this.importMovies(seedbox);
+                else await this.importEpisodes(seedbox);
+            } catch (error) {
+                this.reportError(seedbox, `Could not scan ${type}`, error);
+            }
         }
-    }
-
-    async importAllEpisodes(): Promise<void> {
-        for (const seedbox of this.seedBoxes) await this.importEpisodes(seedbox);
     }
 }

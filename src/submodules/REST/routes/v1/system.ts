@@ -1,4 +1,4 @@
-/* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-call, @typescript-eslint/strict-boolean-expressions, @typescript-eslint/no-unsafe-return, @typescript-eslint/prefer-nullish-coalescing */
+/* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-call, @typescript-eslint/strict-boolean-expressions, @typescript-eslint/prefer-nullish-coalescing */
 import { Express, Request, Response, NextFunction } from 'express';
 import authMiddleWare from '../../middleware/auth.js';
 import errors from '../../errors.js';
@@ -25,48 +25,31 @@ export default (server: Express, oblecto: any) => {
     });
 
     // POST /api/v1/system/imports
-    server.post('/api/v1/system/imports', authMiddleWare.requiresPermission('system.manage'), async (req: Request, res: Response, next: NextFunction) => {
-        const { source, type } = req.body;
+    server.post('/api/v1/system/imports', authMiddleWare.requiresPermission('system.manage'), (req: Request, res: Response, next: NextFunction) => {
+        const { source, type } = (req.body ?? {}) as { source?: string | number; type?: unknown };
 
         if (!type) return next(new errors.BadRequestError('Type is required (movies|tvshows)'));
         
-        const device = source || 'all'; // Default to all
-        const getSeedbox = () => {
-            if (device === 'all') return null;
-            const byIndex = oblecto.seedboxController.seedBoxes[device];
-
-            if (byIndex) return byIndex;
-            return oblecto.seedboxController.seedBoxes.find((seedbox: { name?: string }) => seedbox.name === device) || null;
-        };
-
-        try {
-            if (type === 'movies') {
-                if (device === 'all') {
-                    oblecto.seedboxController.importAllMovies();
-                } else {
-                    const seedbox = getSeedbox();
-
-                    if (!seedbox) return next(new errors.NotFoundError(`Seedbox '${device}' not found`));
-                    oblecto.seedboxController.importMovies(seedbox);
-                }
-            } else if (type === 'tvshows') {
-                if (device === 'all') {
-                    oblecto.seedboxController.importAllEpisodes();
-                } else {
-                    const seedbox = getSeedbox();
-
-                    if (!seedbox) return next(new errors.NotFoundError(`Seedbox '${device}' not found`));
-                    oblecto.seedboxController.importEpisodes(seedbox);
-                }
-            } else {
-                return next(new errors.BadRequestError('Invalid type'));
+        const device = source === '' ? 'all' : source ?? 'all'; // Default to all
+        if (type !== 'movies' && type !== 'tvshows') return next(new errors.BadRequestError('Invalid type'));
+        const app = oblecto as Oblecto;
+        const controller = app.seedboxController;
+        if (device === 'all') {
+            if (controller.seedBoxes.length === 0 && app.config.seedboxes.some(box => box.enabled))
+                return next(new errors.ServiceUnavailableError('No seedboxes are loaded. Check Import Status for setup errors.'));
+            void controller.discover(type);
+        } else {
+            const byIndex = /^(0|[1-9]\d*)$/.test(String(device)) ? controller.seedBoxes[Number(device)] : undefined;
+            const seedbox = byIndex ?? controller.seedBoxes.find(box => box.name === device);
+            if (!seedbox) {
+                if (app.config.seedboxes.some(box => box.enabled && box.name === device))
+                    return next(new errors.ServiceUnavailableError(`Seedbox '${device}' is not loaded. Check Import Status for setup errors.`));
+                return next(new errors.NotFoundError(`Seedbox '${device}' not found`));
             }
-
-            res.send({ success: true, message: `Import triggered for '${type}' from '${device}'` });
-
-        } catch (err) {
-            next(err);
+            void controller.discover(type, [seedbox]);
         }
+
+        res.send({ success: true, message: `Import triggered for '${type}' from '${device}'` });
     });
 
     // GET /api/v1/system/info
