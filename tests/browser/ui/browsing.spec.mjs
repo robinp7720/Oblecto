@@ -181,8 +181,14 @@ test('@desktop resume labels match the player completion threshold', async ({ pa
 
 test('@phone home handles missing artwork, keyboard focus and reduced motion', async ({ page }, testInfo) => {
   await page.emulateMedia({ reducedMotion: 'reduce' })
-  await boot(page)
+  const imageRequests = []
+  await boot(page, '/', (route, url) => {
+    if (route.request().resourceType() === 'image') imageRequests.push(url.pathname + url.search)
+  })
   await expect(page.locator('.hero-title')).toContainText(movie.movieName)
+  await expect.poll(() => imageRequests).toEqual(expect.arrayContaining([
+    '/movie/1/fanart?size=original', '/movie/1/poster?size=original', '/movie/1/poster'
+  ]))
   await expect(page.locator('.artwork-fallback').first()).toBeVisible()
   await page.keyboard.press('Tab')
   await expect(page.getByRole('link', { name: 'Skip to content' })).toBeFocused()

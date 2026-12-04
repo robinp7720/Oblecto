@@ -143,6 +143,7 @@ test('@desktop downloaded artwork replaces a missing-image fallback without relo
   await receive(page, 'indexer', { event: 'artwork', type: 'movie', id: 1 })
   await expect(shelf.locator('img')).toBeVisible()
   await expect(shelf.locator('img')).toHaveAttribute('src', /\/poster\?v=\d+/)
+  await expect(page.locator('.hero-backdrop.loaded')).toHaveAttribute('src', /\/poster\?size=original&v=\d+/)
   await expect(shelf.locator('.artwork-fallback')).toHaveCount(0)
 })
 

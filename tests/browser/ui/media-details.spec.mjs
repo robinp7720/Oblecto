@@ -245,7 +245,7 @@ test('@desktop @phone detail title renders while collections are pending and ret
 test('@desktop @phone series suggests the latest unfinished episode and falls back from fanart to poster', async ({ page }) => {
   const imageRequests = []
   await boot(page, '/series/1', async (route, url) => {
-    if (/\/(fanart|poster)$/.test(url.pathname)) imageRequests.push(url.pathname)
+    if (/\/(fanart|poster)$/.test(url.pathname)) imageRequests.push(url.pathname + url.search)
     if (url.pathname === '/series/1/info') { await reply(route, { id: 1, seriesName: 'Example show', siteRating: 7 }); return true }
     if (url.pathname === '/series/1/episodes') {
       await reply(route, [
@@ -261,7 +261,7 @@ test('@desktop @phone series suggests the latest unfinished episode and falls ba
   await expect(page.getByRole('heading', { name: 'Season 2', exact: true })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Specials', exact: true })).toBeVisible()
   await expect(page.locator('.detail-subtitle')).toContainText('Community rating 7')
-  await expect.poll(() => imageRequests.includes('/series/1/fanart') && imageRequests.includes('/series/1/poster')).toBe(true)
+  await expect.poll(() => imageRequests).toEqual(expect.arrayContaining(['/series/1/fanart?size=original', '/series/1/poster?size=original']))
   await expect(page.locator('.detail-backdrop')).toHaveCount(0)
   await expect(page.getByRole('link', { name: 'Old episode', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Resume S2 E1', exact: true })).toBeVisible()

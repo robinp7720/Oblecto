@@ -4,6 +4,7 @@
 
 ### Library cleanup, browsing and imports
 
+- The web app uses original-resolution artwork for Home, movie, series and episode backdrops so they stay sharper on large displays.
 - Settings → Storage usage charts indexed local file sizes and ranks series, episodes and movies. Select a series to see which episodes use the most space.
 
 - Cleanup keeps catalog entries when a file check fails because of permissions or a storage error.
