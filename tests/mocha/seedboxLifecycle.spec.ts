@@ -127,10 +127,11 @@ describe('Seedbox lifecycle', () => {
         systemRoutes(server, app);
         try {
             await seedboxes.loadAllSeedboxes();
-            const status = makeRes<{ recentErrors: typeof seedboxes.recentErrors; seedboxes: unknown[] }>();
+            const status = makeRes<{ recentErrors: typeof seedboxes.recentErrors; setupErrors: Record<string, string>; seedboxes: unknown[] }>();
             await server.handlers.get('GET /api/v1/status/seedbox')({}, status);
             assert.deepEqual(status.body.seedboxes, []);
             assert.equal(status.body.recentErrors[0].seedbox, 'archive');
+            assert.equal(status.body.setupErrors.archive, status.body.recentErrors[0].message);
             assert.match(status.body.recentErrors[0].message, /Unsupported seedbox driver/);
             const trigger = server.handlers.get('POST /api/v1/system/imports');
             for (const source of ['all', 'archive']) {

@@ -679,6 +679,10 @@ Invalid settings return HTTP 400 with `{ "error": "Check the highlighted setting
 - **Update Section:** `PATCH /api/v1/settings/:section`
   - **Body:** JSON object for the section.
 
+### Seedbox connection test
+
+`POST /api/v1/settings/seedboxes/test` requires `settings.manage`. Send an object with `storageDriver` (`ftp`, `ftps`, `ssh` or `sftp`) and `storageDriverOptions` (`host`, `username`, `password`, optional `port` and `secure`). Oblecto opens a fresh connection using those settings and closes it after testing. Success returns 200 with `{ "success": true }`. Invalid fields return 400. A rejected login or connection failure returns 422 with an `error` message. The test does not write settings or queue imports. To save the list, use `PATCH /api/v1/settings` with `{ "seedboxes": [...] }`.
+
 ### Metadata provider connection tests
 
 - **Test saved credentials:** `POST /api/v1/settings/providers/:provider/test`
@@ -823,7 +827,7 @@ Get the authenticated user's connected realtime devices. Scoped to the caller, e
   `state` mirrors the realtime `PlaybackState`; see [REALTIME_API.md](REALTIME_API.md). For a live view, listen for the `devices` event rather than polling this.
 
 ### Seedbox Status
-Returns the successfully loaded seedboxes, import queue statistics and the 20 most recent errors across seedboxes, newest first. Errors include the seedbox name, UTC timestamp and a message describing the failed operation. The history starts empty at server startup and includes setup failures even when a seedbox could not load.
+Returns the successfully loaded seedboxes, import queue statistics and the 20 most recent errors across seedboxes, newest first. Errors include the seedbox name, UTC timestamp and a message describing the failed operation. The history starts empty at server startup. The `setupErrors` object maps seedbox names to their startup failure messages. These remain available even after newer errors fill the history.
 
 - **URL:** `/api/v1/status/seedbox`
 - **Method:** `GET`
@@ -836,6 +840,7 @@ Returns the successfully loaded seedboxes, import queue statistics and the 20 mo
         "name": "MySeedbox"
       }
     ],
+    "setupErrors": {},
     "recentErrors": [
       {
         "at": "2026-01-15T10:30:00.000Z",

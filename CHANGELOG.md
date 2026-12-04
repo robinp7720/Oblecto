@@ -8,6 +8,7 @@
 
 - Cleanup keeps catalog entries when a file check fails because of permissions or a storage error.
 - Movie and series browse pages count each matching title once and include titles with missing sort values in both directions.
+- The seedbox settings dialog checks the login before saving an enabled seedbox. A rejected username or password appears in the dialog and can be corrected there. **Test connection** checks existing credentials on demand. Startup login failures are also visible beside the configured seedbox.
 - Settings → Seedboxes shows the 20 most recent import errors, including connection failures and unreadable remote directories. Refresh Import Status to see failures that occurred while the page was closed.
 - Seedbox imports queue indexing after the transfer finishes and the file reaches its destination. Failed transfers remain eligible for retry.
 - Web search preserves punctuation in movie, series and episode titles, including slashes, question marks and number signs.

@@ -48,7 +48,8 @@ describe('SeedboxImportFTPS', function () {
     for (const stage of ['access', 'downloadTo'] as const) {
         it(`closes the transfer connection and propagates ${stage} failures`, async function () {
             const error = new Error(`${stage} failed`);
-            mock.method(Client.prototype, stage, async () => { throw error; });
+            const method = stage === 'access' ? access : download;
+            method.mock.mockImplementation(async () => { throw error; });
 
             await assert.rejects(driver.copy('/remote/movie.mkv', '/local/movie.mkv'), error);
             assert.equal(close.mock.callCount(), 1);

@@ -176,12 +176,51 @@ test.describe('@desktop settings', () => {
     await expect(page.getByText('Could not load import status: Unavailable')).toHaveCount(0)
   })
 
+  test('shows a rejected seedbox login on test and save until the password is corrected', async ({ page }) => {
+    const saved = { name: 'Archive', enabled: true, storageDriver: 'ssh', storageDriverOptions: { host: 'archive.example', username: 'operator', password: 'wrong' } }
+    const writes = []
+    const attempts = []
+    await boot(page, '/settings/seedboxes', async (route, url) => {
+      if (url.pathname === '/api/v1/status/seedbox') {
+        await reply(route, { queue: { idle: true, length: 0, running: 0 }, setupErrors: { Archive: 'Login rejected. Check the seedbox username and password.' }, recentErrors: [] })
+        return true
+      }
+      if (url.pathname === '/api/v1/settings/seedboxes') { await reply(route, [saved]); return true }
+      if (url.pathname === '/api/v1/settings/seedboxes/test') {
+        const { storageDriverOptions } = route.request().postDataJSON()
+        attempts.push(storageDriverOptions.password)
+        if (storageDriverOptions.password === 'correct') await reply(route, { success: true })
+        else await reply(route, { error: 'Login rejected. Check the seedbox username and password.' }, 422)
+        return true
+      }
+      if (url.pathname !== '/api/v1/settings' || route.request().method() !== 'PATCH') return false
+      writes.push(route.request().postDataJSON())
+      await reply(route, {})
+      return true
+    })
+    await expect(page.getByRole('row').filter({ hasText: 'archive.example' })).toContainText('Login rejected')
+    await page.getByRole('button', { name: 'Edit Archive' }).click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByRole('button', { name: 'Test connection' }).click()
+    await expect(dialog.getByText(/Login rejected/)).toBeVisible()
+    await dialog.getByRole('button', { name: 'Save changes' }).click()
+    await expect.poll(() => attempts.length).toBe(2)
+    await expect(dialog.getByText(/Login rejected/)).toBeVisible()
+    expect(writes).toEqual([])
+    await dialog.getByLabel('Password').fill('correct')
+    await dialog.getByRole('button', { name: 'Save changes' }).click()
+    await expect(dialog).toHaveCount(0)
+    expect(attempts).toEqual(['wrong', 'wrong', 'correct'])
+    expect(writes[0].seedboxes[0].storageDriverOptions.password).toBe('correct')
+  })
+
   test('seedbox save failure keeps the dialog draft available for retry', async ({ page }) => {
     let fail = true
     await boot(page, '/settings/seedboxes', async (route, url) => {
-      if (url.pathname !== '/api/v1/settings/seedboxes') return false
-      if (route.request().method() === 'PATCH') { await reply(route, fail ? { error: 'Disk full' } : [], fail ? 500 : 200); return true }
-      await reply(route, []); return true
+      if (url.pathname === '/api/v1/settings/seedboxes/test') { await reply(route, { success: true }); return true }
+      if (url.pathname !== '/api/v1/settings' || route.request().method() !== 'PATCH') return false
+      await reply(route, fail ? { error: 'Disk full' } : {}, fail ? 500 : 200)
+      return true
     })
     await page.getByRole('button', { name: 'Add seedbox', exact: true }).click()
     await page.getByLabel('Name', { exact: true }).fill('My downloads')

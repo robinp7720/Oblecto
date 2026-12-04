@@ -4,7 +4,8 @@ import authMiddleWare from '../../middleware/auth.js';
 import errors from '../../errors.js';
 import { ConfigManager } from '../../../../config.js';
 
-import { allowedSections as ALLOWED_SECTIONS, mergeSettings, validateSettings } from '../../../../lib/settings/validation.js';
+import { allowedSections as ALLOWED_SECTIONS, isRecord, mergeSettings, validateSettings } from '../../../../lib/settings/validation.js';
+import { testConnection } from '../../../../lib/seedbox/connectionTest.js';
 import { providers, testProvider } from '../../../../lib/settings/providerTest.js';
 
 // Simple secret scrubber
@@ -28,6 +29,26 @@ export default (server: Express, oblecto: any) => {
     // GET /api/v1/settings - Get full config
     server.get('/api/v1/settings', authMiddleWare.requiresPermission('settings.manage'), (req: Request, res: Response) => {
         res.send(scrubConfig(oblecto.config));
+    });
+
+    server.post('/api/v1/settings/seedboxes/test', authMiddleWare.requiresPermission('settings.manage'), async (req: Request, res: Response) => {
+        const { storageDriver, storageDriverOptions: options } = (req.body ?? {}) as { storageDriver?: unknown; storageDriverOptions?: unknown };
+        if (typeof storageDriver !== 'string' || !['ftp', 'ftps', 'ssh', 'sftp'].includes(storageDriver.toLowerCase()))
+            return res.status(400).send({ error: 'Choose an FTP, FTPS or SFTP driver.' });
+        if (!isRecord(options) || typeof options.host !== 'string' || !options.host.trim()
+            || typeof options.username !== 'string' || typeof options.password !== 'string')
+            return res.status(400).send({ error: 'Provide the host, username and password fields.' });
+        const { host, username, password, port, secure } = options;
+        if (port !== undefined && (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535))
+            return res.status(400).send({ error: 'Enter a port from 1 to 65535.' });
+        if (secure !== undefined && typeof secure !== 'boolean')
+            return res.status(400).send({ error: 'Secure connection must be on or off.' });
+
+        const failure = await testConnection(storageDriver, {
+            host, username, password, port, secure
+        });
+        if (failure) return res.status(422).send({ error: failure });
+        return res.send({ success: true });
     });
 
     server.post('/api/v1/settings/providers/:provider/test', authMiddleWare.requiresPermission('settings.manage'), async (req: Request, res: Response) => {

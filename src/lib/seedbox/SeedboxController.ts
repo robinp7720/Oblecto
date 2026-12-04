@@ -1,4 +1,5 @@
 import Seedbox, { type SeedboxConfig } from './Seedbox.js';
+import { loginRejected, rejectedLoginMessage } from './connectionTest.js';
 import logger from '../../submodules/logger/index.js';
 import { File } from '../../models/file.js';
 import Queue from '../queue/index.js';
@@ -13,6 +14,7 @@ export default class SeedboxController {
     public oblecto: Oblecto;
     public seedBoxes: Seedbox[];
     public importQueue: Queue<ImportJobs>;
+    public readonly setupErrors = new Map<string, string>();
     public readonly recentErrors: { at: string; seedbox: string; message: string }[] = [];
     private poller?: NodeJS.Timeout;
     private starting?: Promise<void>;
@@ -102,9 +104,12 @@ export default class SeedboxController {
             seedbox = new Seedbox(config);
             await seedbox.setupDriver();
             this.seedBoxes.push(seedbox);
+            this.setupErrors.delete(config.name);
             logger.debug(`Loaded seedbox ${config.name}`);
         } catch (error) {
-            this.reportError(config, `Could not initialize ${config.storageDriver} seedbox`, error);
+            const reason = loginRejected(error) ? rejectedLoginMessage : error;
+            const message = this.reportError(config, `Could not initialize ${config.storageDriver} seedbox`, reason);
+            this.setupErrors.set(config.name, message);
             try {
                 await seedbox?.storageDriver.close();
             } catch (closeError) {

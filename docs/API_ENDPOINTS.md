@@ -161,6 +161,7 @@ Contract: [settings and system](API.md#settings--system-v1). Sources: [settings.
 | `PATCH /api/v1/settings` | `settings.manage` | Partial configuration sections | Updated scrubbed configuration |
 | `GET /api/v1/settings/:section` | `settings.manage` | Allowed section name | Section value; unknown section: 400, absent: 404 |
 | `PATCH /api/v1/settings/:section` | `settings.manage` | Section update | Updated scrubbed section |
+| `POST /api/v1/settings/seedboxes/test` | `settings.manage` | `{ storageDriver, storageDriverOptions }` | `{ success: true }` on login, 400 for invalid fields, 422 with `{ error }` for a failed connection |
 | `POST /api/v1/settings/providers/:provider/test` | `settings.manage` | Provider `themoviedb`, `tvdb`, `fanart.tv`; no body | `{ ok, code, message }`; provider failure remains 200 |
 | `GET /api/v1/libraries` | User | None | `{ movies: configuration, tvshows: configuration }` |
 | `GET /api/v1/libraries/statistics` | `libraries.manage` | None | `{ libraries }`; current local inventory for each configured folder; see [definitions](API.md#per-folder-inventory) |
@@ -184,7 +185,7 @@ Contracts: [system](API.md#system-maintenance), [status](API.md#status-v1). Sour
 | `POST /api/v1/system/imports` | `system.manage` | `{ type: "movies"/"tvshows", source?: "all"/seedboxName }` | `{ success: true, message }`; default source all; unknown source: 404; enabled source unavailable: 503 |
 | `GET /api/v1/status/sessions` | User | None | Caller-owned session diagnostics array; no media tokens |
 | `GET /api/v1/status/clients` | User | None | Caller-owned device array with `user: { id }` |
-| `GET /api/v1/status/seedbox` | `system.manage` | None | `{ seedboxes: [{ name }], queue: { length, running, idle }, recentErrors: [{ at, seedbox, message }] }` |
+| `GET /api/v1/status/seedbox` | `system.manage` | None | `{ seedboxes: [{ name }], queue: { length, running, idle }, setupErrors: { [name]: message }, recentErrors: [{ at, seedbox, message }] }` |
 
 ## Federation administration
 

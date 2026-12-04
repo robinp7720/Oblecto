@@ -109,7 +109,7 @@ Oblecto reads `OBLECTO_CONFIG_PATH`, or `/etc/oblecto/config.json`. Anything the
 | `federation`, `seedboxes` | Federation with other Oblecto servers ([docs/FEDERATION.md](docs/FEDERATION.md)) and seedbox imports |
 | `web.enabled` | Serve the web app (on) |
 
-If a seedbox import is missing, open **Settings → Seedboxes** and refresh **Import Status**. It shows the last 20 failures since server startup, including which seedbox and operation failed. After correcting a seedbox that failed to connect at startup, restart Oblecto to reconnect it.
+If a seedbox import is missing, open **Settings → Seedboxes** and refresh **Import Status**. It shows the last 20 failures since server startup, including which seedbox and operation failed. To check the configured username and password, edit the seedbox and choose **Test connection**. Saving an enabled seedbox also checks the login and keeps the dialog open if it fails. Restart Oblecto after saving to apply the new credentials to imports.
 
 Oblecto refuses to start without a config file or a signing secret, and says why. Startup awaits database migration, group initialization and playback cache preparation before opening the APIs. If required startup fails, acquired services and the database are closed.
 

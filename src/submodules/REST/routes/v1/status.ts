@@ -73,6 +73,7 @@ export default (server: Express, oblecto: Oblecto) => {
         res.send({
             seedboxes: controller.seedBoxes.map(sb => ({ name: sb.name })),
             queue: controller.importQueue.getStats(),
+            setupErrors: Object.fromEntries(controller.setupErrors),
             recentErrors: controller.recentErrors
         });
     });

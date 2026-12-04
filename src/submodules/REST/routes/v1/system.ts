@@ -42,8 +42,10 @@ export default (server: Express, oblecto: any) => {
             const byIndex = /^(0|[1-9]\d*)$/.test(String(device)) ? controller.seedBoxes[Number(device)] : undefined;
             const seedbox = byIndex ?? controller.seedBoxes.find(box => box.name === device);
             if (!seedbox) {
-                if (app.config.seedboxes.some(box => box.enabled && box.name === device))
-                    return next(new errors.ServiceUnavailableError(`Seedbox '${device}' is not loaded. Check Import Status for setup errors.`));
+                if (app.config.seedboxes.some(box => box.enabled && box.name === device)) {
+                    const reason = controller.setupErrors.get(String(device)) ?? 'Check Import Status for setup errors.';
+                    return next(new errors.ServiceUnavailableError(`Seedbox '${device}' is not loaded. ${reason}`));
+                }
                 return next(new errors.NotFoundError(`Seedbox '${device}' not found`));
             }
             void controller.discover(type, [seedbox]);

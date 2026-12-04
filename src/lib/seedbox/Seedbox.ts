@@ -16,6 +16,19 @@ export type SeedboxConfig = {
     storageDriverOptions: SeedboxStorageDriverConfig;
 };
 
+export function createStorageDriver(seedboxStorageDriver: string, seedboxStorageDriverOptions: SeedboxStorageDriverConfig): SeedboxImportDriver {
+    switch (seedboxStorageDriver.toLowerCase()) {
+        case 'ftp':
+        case 'ftps':
+            return new SeedboxImportFTPS(seedboxStorageDriverOptions);
+        case 'sftp':
+        case 'ssh':
+            return new SeedboxImportSSH(seedboxStorageDriverOptions);
+    }
+
+    throw new Error(`Unsupported seedbox driver '${seedboxStorageDriver}'. Use FTP, FTPS, SFTP or SSH.`);
+}
+
 export default class Seedbox {
     public moviePath: string;
     public seriesPath: string;
@@ -27,20 +40,7 @@ export default class Seedbox {
         this.seriesPath = normalizePath(seedboxConfig.mediaImport.seriesDirectory);
         this.name = seedboxConfig.name;
 
-        this.storageDriver = this.initStorageDriver(seedboxConfig.storageDriver, seedboxConfig.storageDriverOptions);
-    }
-
-    initStorageDriver(seedboxStorageDriver: string, seedboxStorageDriverOptions: SeedboxStorageDriverConfig): SeedboxImportDriver {
-        switch (seedboxStorageDriver.toLowerCase()) {
-            case 'ftp':
-            case 'ftps':
-                return new SeedboxImportFTPS(seedboxStorageDriverOptions);
-            case 'sftp':
-            case 'ssh':
-                return new SeedboxImportSSH(seedboxStorageDriverOptions);
-        }
-
-        throw new Error(`Unsupported seedbox driver '${seedboxStorageDriver}'. Use FTP, FTPS, SFTP or SSH.`);
+        this.storageDriver = createStorageDriver(seedboxConfig.storageDriver, seedboxConfig.storageDriverOptions);
     }
 
     async setupDriver(): Promise<void> {
