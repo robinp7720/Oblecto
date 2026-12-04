@@ -207,12 +207,12 @@ test('@phone settings section menu and search fit the viewport', async ({ page }
   await page.screenshot({ path: '/tmp/oblecto-settings-phone.png' })
 })
 
-test('@desktop @phone storage usage compares local files and drills into a series', async ({ page }) => {
+test('@desktop @phone storage usage compares local files and drills into a series', async ({ page, isMobile }) => {
   const gib = 1024 ** 3
   const show = { id: 8, title: 'Northern Lights', files: 2, bytes: 3 * gib, missingSize: 1 }
   const episode = { id: 31, title: 'First Light', seriesName: show.title, season: '1', episode: '2', files: 1, bytes: gib, missingSize: 0 }
   let failMovies = true
-  await boot(page, '/settings/storage', async (route, url) => {
+  await boot(page, '/settings', async (route, url) => {
     const prefix = '/api/v1/libraries/storage'
     if (!url.pathname.startsWith(prefix)) return false
     if (url.pathname === prefix) await reply(route, { categories: [
@@ -229,6 +229,8 @@ test('@desktop @phone storage usage compares local files and drills into a serie
     } else await reply(route, { items: [{ id: 42, title: 'Mirage', files: 1, bytes: gib, missingSize: 0 }], nextOffset: null })
     return true
   })
+  if (isMobile) await page.getByRole('button', { name: /^Settings sections:/ }).click()
+  await page.getByRole('link', { name: 'Storage usage', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Storage usage' })).toBeVisible()
   await expect(page.getByText('4 GiB', { exact: true })).toBeVisible()
   await expect(page.getByText('2 files · 75% of known storage')).toBeVisible()
