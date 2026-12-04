@@ -707,6 +707,19 @@ Manage media libraries and sources. Mutations follow the same persistence guaran
 
 Path add/remove return the updated directory array; duplicate addition returns 409 and unknown removal 404. These are server paths. Removing a source changes configuration; it is not a command to delete media bytes.
 
+### Storage usage
+
+Both routes require `libraries.manage` and use recorded sizes of indexed local media files. A file with a null, empty or `local` host is local. Each file contributes its known byte count and each missing size increments `missingSize`. A recorded zero is a known size.
+
+| Request | Response |
+| --- | --- |
+| `GET /api/v1/libraries/storage` | `{ categories: [{ category, files, bytes, missingSize }] }`. Each file appears in exactly one category. The category is `movies`, `episodes`, `shared` (linked to both), or `unmatched`. Only populated categories are returned. |
+| `GET /api/v1/libraries/storage/:kind` | `{ items: [{ id, title, files, bytes, missingSize }], nextOffset }`. Choose `movies`, `series` or `episodes`. Episode rows also include `seriesName`, `season` and `episode`. Titles and series names may be null. |
+
+Rankings include titles with local files, ordered by known bytes descending and then ID ascending. All file versions count. A multi-episode file appears in each linked episode’s size and counts once toward the series total.
+
+Each page contains up to 20 titles. Pass `nextOffset` as `offset` to read the next page. A null value marks the end. The optional `q` parameter searches title text (up to 255 characters) and also matches series names for episodes. For example, `GET /api/v1/libraries/storage/episodes?seriesId=12` ranks episodes within series 12. Invalid kinds, offsets, searches and series filters return HTTP 400.
+
 ### System Maintenance
 
 - **Trigger task:** `POST /api/v1/system/maintenance`

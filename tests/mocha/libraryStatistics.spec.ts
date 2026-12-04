@@ -13,6 +13,7 @@ import { MovieFiles, movieFileColumns } from '../../src/models/movieFiles.js';
 import { EpisodeFiles, episodeFilesColumns } from '../../src/models/episodeFiles.js';
 import { User, userColumns } from '../../src/models/user.js';
 import { Group, groupColumns } from '../../src/models/group.js';
+import { storageOverview, storageTitles } from '../../src/lib/statistics/storage.js';
 import { libraryStatistics } from '../../src/lib/statistics/libraries.js';
 import statisticsRoutes from '../../src/submodules/REST/routes/v1/statistics.js';
 import librariesRoutes from '../../src/submodules/REST/routes/v1/libraries.js';
@@ -70,6 +71,53 @@ describe('Per-library statistics', () => {
         assert.deepEqual(rows[1], { type: 'tvshows', path: '/media/tv', movies: 0, series: 1, episodes: 2, files: 2, localBytes: 300, missingSize: 1, problematicFiles: 1 });
     });
 
+    it('ranks local versions and deduplicates shared files within series and the storage overview', async () => {
+        const series = await Series.create({ seriesName: '100% TV' });
+        const episodes = await Episode.bulkCreate(['1', '2'].map(n => ({ airedSeason: '1', airedEpisodeNumber: n, SeriesId: series.id })));
+        const movie = await Movie.create({ movieName: 'Film' });
+        const files = await File.bulkCreate([
+            { size: 2 ** 32, host: '' }, { size: 2 ** 32, host: 'local' },
+            { size: null }, { size: 42, host: 'peer' }, { size: 10 }, { size: 0 }
+        ]);
+        await MovieFiles.bulkCreate([0, 1, 3].map(i => ({ MovieId: movie.id, FileId: files[i].id })));
+        await EpisodeFiles.bulkCreate([
+            ...episodes.map(e => ({ EpisodeId: e.id, FileId: files[0].id })),
+            { EpisodeId: episodes[1].id, FileId: files[2].id },
+            { EpisodeId: episodes[1].id, FileId: files[5].id }
+        ]);
+        const categories = await storageOverview(database);
+        assert.deepEqual(Object.fromEntries(categories.map(({ category, ...usage }) => [category, usage])), {
+            movies: { files: 1, bytes: 2 ** 32, missingSize: 0 },
+            episodes: { files: 2, bytes: 0, missingSize: 1 },
+            shared: { files: 1, bytes: 2 ** 32, missingSize: 0 },
+            unmatched: { files: 1, bytes: 10, missingSize: 0 }
+        });
+        assert.deepEqual((await storageTitles(database, 'series', 0, '%')).items, [
+            { id: series.id, title: '100% TV', files: 3, bytes: 2 ** 32, missingSize: 1 }
+        ]);
+        assert.deepEqual((await storageTitles(database, 'movies', 0, 'film')).items, [
+            { id: movie.id, title: 'Film', files: 2, bytes: 2 ** 33, missingSize: 0 }
+        ]);
+        const page = await storageTitles(database, 'episodes', 0, 'tv', series.id);
+        assert.deepEqual(page.items.map(row => [row.id, row.seriesName, row.season, row.episode, row.bytes, row.files, row.missingSize]), [
+            [episodes[0].id, '100% TV', '1', '1', 2 ** 32, 1, 0],
+            [episodes[1].id, '100% TV', '1', '2', 2 ** 32, 3, 1]
+        ]);
+        assert.deepEqual(await storageTitles(database, 'episodes', 0, '', series.id + 1), { items: [], nextOffset: null });
+    });
+
+    it('pages equally sized titles in a stable order and puts the largest first', async () => {
+        const movies = await Movie.bulkCreate(Array.from({ length: 22 }, (_, i) => ({ movieName: String(i) })));
+        const files = await File.bulkCreate([{ size: 1 }, { size: 2 }]);
+        await MovieFiles.bulkCreate(movies.map((movie, i) => ({ MovieId: movie.id, FileId: files[Number(i === 21)].id })));
+        const first = await storageTitles(database, 'movies', 0, '');
+        assert.equal(first.nextOffset, 20);
+        assert.deepEqual(first.items.map(row => row.title), ['21', ...movies.slice(0, 19).map(movie => movie.movieName)]);
+        const second = await storageTitles(database, 'movies', first.nextOffset, '');
+        assert.deepEqual(second.items.map(row => row.title), ['19', '20']);
+        assert.equal(second.nextOffset, null);
+    });
+
     it('normalizes paths lexically, matches boundaries and treats SQL wildcards literally', async () => {
         await File.bulkCreate([
             { path: 'relative/media/film.mkv', size: 1 },
@@ -124,11 +172,17 @@ describe('Per-library statistics', () => {
         await new Promise<void>(resolve => server.once('listening', resolve));
         const get = (url: string, user?: User) => fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${url}`, { headers: user ? { Authorization: `Bearer ${issueAccessToken(user, config.authentication)}` } : {} });
         try {
-            for (const endpoint of ['/api/v1/libraries/statistics', '/api/v1/statistics/server/library']) {
+            for (const endpoint of ['/api/v1/libraries/statistics', '/api/v1/statistics/server/library', '/api/v1/libraries/storage', '/api/v1/libraries/storage/movies']) {
                 assert.equal((await get(endpoint)).status, 401);
                 assert.equal((await get(endpoint, member)).status, 403);
             }
             assert.equal((await get('/api/v1/libraries/statistics', viewer)).status, 403);
+            assert.deepEqual(await (await get('/api/v1/libraries/storage', manager)).json(), {
+                categories: [{ category: 'unmatched', files: 1, bytes: 10, missingSize: 0 }]
+            });
+            assert.deepEqual(await (await get('/api/v1/libraries/storage/movies', manager)).json(), { items: [], nextOffset: null });
+            for (const suffix of ['other', 'movies?offset=-1', 'movies?seriesId=1', 'episodes?seriesId=bad', 'movies?q=a&q=b'])
+                assert.equal((await get('/api/v1/libraries/storage/' + suffix, manager)).status, 400);
             const folders = await get('/api/v1/libraries/statistics', manager);
             assert.equal(folders.status, 200);
             const body = await folders.json();

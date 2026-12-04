@@ -164,6 +164,8 @@ Contract: [settings and system](API.md#settings--system-v1). Sources: [settings.
 | `POST /api/v1/settings/providers/:provider/test` | `settings.manage` | Provider `themoviedb`, `tvdb`, `fanart.tv`; no body | `{ ok, code, message }`; provider failure remains 200 |
 | `GET /api/v1/libraries` | User | None | `{ movies: configuration, tvshows: configuration }` |
 | `GET /api/v1/libraries/statistics` | `libraries.manage` | None | `{ libraries }`; current local inventory for each configured folder; see [definitions](API.md#per-folder-inventory) |
+| `GET /api/v1/libraries/storage` | `libraries.manage` | None | `{ categories }` with unique local file counts and known bytes by media type |
+| `GET /api/v1/libraries/storage/:kind` | `libraries.manage` | `movies`, `series` or `episodes`. Optional `offset`, `q` and episode-only `seriesId` | `{ items, nextOffset }` with [ranked title sizes](API.md#storage-usage) |
 | `GET /api/v1/libraries/:type` | User | Library type | Directory array, e.g. `[{ path }]` |
 | `PATCH /api/v1/libraries/:type` | `libraries.manage` | Nonempty partial library configuration | Updated library section |
 | `POST /api/v1/libraries/:type/paths` | `libraries.manage` | `{ path }` | Updated directory array; duplicate: 409 |

@@ -4,6 +4,8 @@
 
 ### Library cleanup, browsing and imports
 
+- Settings → Storage usage charts indexed local file sizes and ranks series, episodes and movies. Select a series to see which episodes use the most space.
+
 - Cleanup keeps catalog entries when a file check fails because of permissions or a storage error.
 - Movie and series browse pages count each matching title once and include titles with missing sort values in both directions.
 - Seedbox imports queue indexing after the transfer finishes and the file reaches its destination. Failed transfers remain eligible for retry.

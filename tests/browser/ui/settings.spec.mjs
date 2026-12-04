@@ -206,3 +206,39 @@ test('@phone settings section menu and search fit the viewport', async ({ page }
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   await page.screenshot({ path: '/tmp/oblecto-settings-phone.png' })
 })
+
+test('@desktop @phone storage usage compares local files and drills into a series', async ({ page }) => {
+  const gib = 1024 ** 3
+  const show = { id: 8, title: 'Northern Lights', files: 2, bytes: 3 * gib, missingSize: 1 }
+  const episode = { id: 31, title: 'First Light', seriesName: show.title, season: '1', episode: '2', files: 1, bytes: gib, missingSize: 0 }
+  let failMovies = true
+  await boot(page, '/settings/storage', async (route, url) => {
+    const prefix = '/api/v1/libraries/storage'
+    if (!url.pathname.startsWith(prefix)) return false
+    if (url.pathname === prefix) await reply(route, { categories: [
+      { category: 'episodes', bytes: 3 * gib, files: 2, missingSize: 1 },
+      { category: 'movies', bytes: gib, files: 1, missingSize: 0 }
+    ] })
+    else if (url.pathname.endsWith('/series')) await reply(route, { items: [show], nextOffset: null })
+    else if (url.pathname.endsWith('/episodes')) {
+      const match = url.searchParams.get('seriesId') === '8' && !url.searchParams.get('q')
+      await reply(route, { items: match ? [episode] : [], nextOffset: null })
+    } else if (failMovies) {
+      await reply(route, {}, 503)
+      failMovies = false
+    } else await reply(route, { items: [{ id: 42, title: 'Mirage', files: 1, bytes: gib, missingSize: 0 }], nextOffset: null })
+    return true
+  })
+  await expect(page.getByRole('heading', { name: 'Storage usage' })).toBeVisible()
+  await expect(page.getByText('4 GiB', { exact: true })).toBeVisible()
+  await expect(page.getByText('2 files · 75% of known storage')).toBeVisible()
+  await expect(page.getByText('1 file has no recorded size.')).toBeVisible()
+  await page.getByRole('button', { name: 'View episodes of Northern Lights' }).click()
+  await expect(page.getByRole('link', { name: 'First Light' })).toHaveAttribute('href', '/episode/31')
+  await page.getByRole('searchbox', { name: 'Search episodes' }).fill('absent')
+  await expect(page.getByText('No matching titles.')).toBeVisible()
+  await page.getByRole('button', { name: 'Movies', exact: true }).click()
+  await page.getByRole('button', { name: 'Retry titles' }).click()
+  await expect(page.getByRole('link', { name: 'Mirage' })).toHaveAttribute('href', '/movie/42')
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+})

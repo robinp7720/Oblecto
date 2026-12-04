@@ -1,3 +1,5 @@
+import { positiveId } from '../helpers/input.js';
+import { storageOverview, storageTitles } from '../../../../lib/statistics/storage.js';
 import { libraryStatistics } from '../../../../lib/statistics/libraries.js';
 import { Express, Response, NextFunction } from 'express';
 import type { OblectoRequest } from '../../index.js';
@@ -19,6 +21,20 @@ export default (server: Express, oblecto: Pick<Oblecto, 'config' | 'database'>):
 
     server.get('/api/v1/libraries/statistics', authMiddleWare.requiresPermission('libraries.manage'), async (_req, res) => {
         res.send({ libraries: await libraryStatistics(oblecto.database, oblecto.config) });
+    });
+
+    server.get('/api/v1/libraries/storage', authMiddleWare.requiresPermission('libraries.manage'), async (_req, res) => {
+        res.send({ categories: await storageOverview(oblecto.database) });
+    });
+
+    server.get('/api/v1/libraries/storage/:kind', authMiddleWare.requiresPermission('libraries.manage'), async (req, res) => {
+        const { kind } = req.params;
+        if (kind !== 'movies' && kind !== 'series' && kind !== 'episodes') throw new errors.BadRequestError('Unknown storage ranking');
+        const { offset = '0', q = '', seriesId } = req.query;
+        if (typeof q !== 'string' || q.length > 255) throw new errors.BadRequestError('Search must be text of at most 255 characters');
+        if (seriesId !== undefined && kind !== 'episodes') throw new errors.BadRequestError('Series filter applies to episodes');
+        res.send(await storageTitles(oblecto.database, kind, offset === '0' ? 0 : positiveId(offset, 'offset'),
+            q.trim(), seriesId === undefined ? undefined : positiveId(seriesId, 'seriesId')));
     });
 
     // GET /api/v1/libraries/:type
