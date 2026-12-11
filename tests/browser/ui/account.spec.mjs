@@ -71,7 +71,7 @@ test.describe('@desktop account and permissions', () => {
     await boot(page, '/settings/sets', member({ group: { id: 3, name: 'Family' }, permissions: ['libraries.manage'] }))
 
     await expect(page.getByRole('heading', { level: 1, name: 'Sets' })).toBeVisible()
-    await expect(sidebar(page).getByRole('link')).toHaveText(['Profile', 'Password', 'Language & playback', 'Problem files', 'Libraries', 'Sets'])
+    await expect(sidebar(page).getByRole('link')).toHaveText(['Profile', 'Password', 'Language & playback', 'Problem files', 'Libraries', 'Storage usage', 'Sets'])
 
     await page.goto('/settings/users')
     await expect(page).toHaveURL(/\/settings\/account$/)
