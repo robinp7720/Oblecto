@@ -196,7 +196,7 @@ test.describe('@desktop player', () => {
     expect(errors).toEqual([])
   })
 
-  test('desktop: renders overlay, seek bar click seeks, no page errors', async ({ page }) => {
+  test('desktop: renders overlay, seek bar click seeks, no page errors', async ({ page }, testInfo) => {
     const errors = await boot(page)
     await play(page)
 
@@ -216,7 +216,7 @@ test.describe('@desktop player', () => {
       .toBeGreaterThan(20)
 
     expect(errors, 'no uncaught page errors').toEqual([])
-    await page.screenshot({ path: '/root/.claude/jobs/4795a81e/tmp/shot-desktop.png' })
+    await page.screenshot({ path: testInfo.outputPath('shot-desktop.png') })
   })
 
   test('desktop: every control has an accessible name and a 44px target', async ({ page }) => {
@@ -530,7 +530,7 @@ test.describe('@phone player', () => {
     }
   })
 
-  test('controls come back after auto-hide', async ({ page }) => {
+  test('controls come back after auto-hide', async ({ page }, testInfo) => {
     await boot(page)
     await play(page)
     await page.evaluate(() => document.querySelector('.player-root video').play())
@@ -552,7 +552,7 @@ test.describe('@phone player', () => {
       return el ? getComputedStyle(el).opacity : '0'
     }), { timeout: 5000 }).toBe('1')
 
-    await page.screenshot({ path: '/root/.claude/jobs/4795a81e/tmp/shot-phone.png' })
+    await page.screenshot({ path: testInfo.outputPath('shot-phone.png') })
   })
 
   test('control row stays on one line', async ({ page }) => {

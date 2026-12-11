@@ -73,6 +73,7 @@ test('@desktop @phone series additions preserve focused actions, saved lists, sc
   await page.getByRole('button', { name: 'More series actions', exact: true }).click()
   await expect(page.getByRole('link', { name: 'Library tools', exact: true })).toHaveCount(0)
   await page.getByRole('button', { name: 'Add to favourites', exact: true }).click()
+  await page.getByRole('button', { name: 'Remove from favourites', exact: true }).focus()
   await page.keyboard.press('Escape')
   await expect(page.getByRole('button', { name: 'More series actions', exact: true })).toBeFocused()
   const seasonMenu = page.getByRole('button', { name: 'Actions for season 1', exact: true })
