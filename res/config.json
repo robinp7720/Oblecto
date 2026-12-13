@@ -82,6 +82,8 @@
     "doHash": true
   },
   "artwork": {
+    "languages": ["en"],
+    "allowOtherLanguages": false,
     "fanart": {
       "small": 100,
       "medium": 500,

@@ -73,9 +73,32 @@ Browser/Electron renderer fetches need their exact origin in `server.corsOrigins
 
 ### Image uploads
 
-Image PUTs use `multipart/form-data` with **one file**, at most **25 MiB**. The field name is arbitrary (`file` is convenient); let the HTTP library create the boundary. Missing file: 400; oversized file: 413; undecodable image: 422. Poster height/width must be 1–2; fanart and episode banner height/width must be 0.4–0.8 (422 otherwise). Library artwork is re-encoded as JPEG; resized variants are queued and may not be ready immediately. Library artwork PUTs return `["success"]`. Avatar PUTs crop to 256×256 WebP and return a user/account.
+Image PUTs use `multipart/form-data` with **one file**, at most **25 MiB**. The field name is arbitrary (`file` is convenient); let the HTTP library create the boundary. Missing file: 400; oversized file: 413; undecodable image: 422. Poster height/width must be 1–2; fanart and episode banner height/width must be 0.4–0.8 (422 otherwise). Library images are limited to 60 megapixels and re-encoded as JPEG. Resized variants are queued and may not be ready immediately. Library artwork PUTs return `["success"]`. Avatar PUTs crop to 256×256 WebP and return a user/account.
 
-Artwork GETs are public. Library artwork supports `size=small|medium|large|original`; posters and banners default to `medium`, fanart to `large`. Person profiles use `small|medium|large`, default `medium`; unknown profile sizes fall back to `medium`. Missing images need a placeholder. There is no native media-file upload or download-management endpoint.
+GETs for the image bytes are public. Library artwork supports `size=small|medium|large|original`; posters and banners default to `medium`, fanart to `large`. Person profiles use `small|medium|large`, default `medium`; unknown profile sizes fall back to `medium`. Missing images need a placeholder. There is no native media-file upload or download-management endpoint.
+
+### Artwork management
+
+The same operations apply to each of the five image paths below. Substitute the complete path for `{image}` and a positive library ID for `:id`.
+
+- `/movie/:id/poster` and `/movie/:id/fanart`
+- `/series/:id/poster` and `/series/:id/fanart`
+- `/episode/:id/banner`
+
+`GET {image}` serves a local file and falls back to the original if a resized copy is unavailable. Unknown sizes use the original. Unknown items and missing images return 404. Image reads never trigger provider requests.
+
+All other operations below require `libraries.manage` (401 without a session, 403 without permission). Changes apply to the whole library and return HTTP 200 with `["success"]`. Refresh cached images on the `indexer` event with `event: "artwork"`.
+
+| Method and path | Request and result |
+|---|---|
+| `GET {image}/candidates` | Returns `{ current, policy, candidates, failed }`. Provider failures appear in `failed` by name. An empty candidate list is valid. |
+| `POST {image}/select` | JSON `{ "id": "automatic" }` picks the best eligible image. To pin any listed candidate, pass its 64-character hexadecimal `id` instead. The server repeats discovery and only downloads a matching provider URL. An invalid ID returns 400, an unavailable choice returns 404 and a failed lookup or download can return 502. A failed download preserves the existing artwork. |
+| `PUT {image}` | Upload one multipart file as described above. Series fanart accepts the same landscape shape as movie fanart. |
+| `DELETE {image}` | Removes the local original, selection record and resized copies. The next artwork maintenance run can fill the gap. |
+
+Each candidate contains `id`, `provider` (TMDb, fanart.tv or TVDB), `url`, `preview`, `language` (canonical tag or null), `eligible` and optional pixel `width` and `height`. Load provider previews without Oblecto credentials. `current` is null for a missing image, otherwise an object with `mode` equal to `legacy`, `upload`, `selected` or `automatic`. The latter two include the candidate ID, provider, language and policy at selection time.
+
+`policy` contains the current `languages` and `allowOtherLanguages` settings. For each preference in order, exact matches precede related regional tags. Untagged images follow, then unrelated languages if enabled. Within a tier, provider and result order are stable. Manual selection can override this order. A manager can switch a pinned or older image to automatic mode by selecting `automatic`.
 
 ## Authentication
 
@@ -136,7 +159,7 @@ Every user belongs to at most one group, and a group grants a fixed set of permi
 |---|---|
 | `settings.manage` | All of `/api/v1/settings` and `/api/v1/federation` (reading included) |
 | `users.manage` | `/users`, creating, editing and deleting users, other users' avatars, and `/api/v1/groups` |
-| `libraries.manage` | Library path and indexer changes, creating/deleting sets, set membership, artwork uploads, file problem management and segment overrides. Reading `/files/:id/markers` only needs a session. |
+| `libraries.manage` | Library path and indexer changes, creating/deleting sets, set membership, artwork lookup and changes, file problem management and segment overrides. Reading `/files/:id/markers` only needs a session. |
 | `system.manage` | Maintenance jobs, remote imports and seedbox status |
 | `statistics.view` | Server-wide viewing history, library inventory and playback-health statistics |
 
@@ -670,6 +693,8 @@ The full-config response masks the authentication secret, federation private-key
 
 The `authentication` section also carries the login-screen switches: `profilePicker` (show the profile picker on the local network, default off), `localPasswordlessLogin` (allow opted-in users to sign in without a password on the local network), `localSubnets` (extra CIDRs counted as local) and `trustProxy` (believe `X-Forwarded-For`). `allowPasswordlessLogin` now only applies on the local network.
 
+Use `PATCH /api/v1/settings/artwork` with, for example, `{ "languages": ["pt-BR", "en"], "allowOtherLanguages": false }`. The language list accepts 1–10 distinct tags with two- or three-letter language codes, including regional variants. Defaults are `["en"]` and `false`. Each supplied width group must contain exactly `small`, `medium` and `large`. Changes apply to new lookups immediately. Run `update_artwork` to fill missing images, update automatic choices after policy changes and repair missing or incorrectly sized copies. Uploads, selected images and legacy originals are preserved.
+
 Invalid settings return HTTP 400 with `{ "error": "Check the highlighted settings.", "fields": { "artwork.poster.small": "Enter a positive whole number of pixels." } }`. No part of an invalid request is applied. Artwork widths must be positive integers; paths must be non-empty and contain no null characters (relative paths remain supported); federation ports must be integers from 1 through 65535. Provider keys must be strings.
 
 - **Get Full Config:** `GET /api/v1/settings`
@@ -921,8 +946,7 @@ them. Private collections do not contribute to ranking. Unknown titles return
 404; no matches return an empty `items` array. No external catalog is queried.
 
 `GET /series/:id/fanart` serves series landscape artwork and accepts the same
-`size` parameter as movie fanart (default `large`). Like other artwork routes,
-it is public for image clients. Unknown titles or unavailable image files return
+`size` parameter as movie fanart (default `large`). The image is public for image clients. Unknown titles or unavailable image files return
 404. Clients should fall back to the series poster, then a plain background.
 Originals and resized variants use `assets.showFanartLocation` (default
 `/etc/oblecto/assets/showFanart/`) and existing `artwork.fanart` sizes. Missing

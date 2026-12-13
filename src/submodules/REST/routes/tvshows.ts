@@ -18,9 +18,6 @@ import { OblectoRequest } from '../index.js';
 import { parseBrowseParams } from './helpers/browse.js';
 import { browseResponse } from './helpers/browseResponse.js';
 import { InvalidBrowseQueryError } from '../../../lib/library/types.js';
-import { saveArtwork } from '../../../lib/artwork/ArtworkUpload.js';
-import { firstUpload } from '../../../lib/users/avatars.js';
-import upload from '../middleware/upload.js';
 import { containsText } from '../../../lib/common/textSearch.js';
 import { creditsFor } from '../../../lib/library/credits.js';
 import { favouritesAmong, setFavourite } from '../../../lib/users/favourites.js';
@@ -253,36 +250,6 @@ export default (server: Express, oblecto: Oblecto) => {
             watched,
             episodes: episodes.map(episode => ({ id: episode.id, track: byEpisode.get(episode.id) }))
         });
-    });
-
-    // Public on purpose: the web UI and Jellyfin apps load artwork with plain <img> requests, which
-    // cannot carry a token. Artwork reveals titles in the library, nothing about users. See SECURITY.md.
-    server.get('/series/:id/fanart', async function (req: OblectoRequest, res: Response) {
-        const show = await Series.findByPk(req.params.id);
-        if (!show) return res.status(404).send({ message: 'Series not found' });
-        res.sendFile(oblecto.artworkUtils.seriesFanartPath(show, (req.combined_params?.size as string) || 'large'));
-    });
-
-    server.get('/series/:id/poster', async function (req: OblectoRequest, res: Response) {
-        const show = await Series.findByPk(req.params.id);
-
-        if (!show) return res.status(404).send({ message: 'Series not found' });
-
-        const imagePath = oblecto.artworkUtils.seriesPosterPath(show, (req.combined_params?.size as string) || 'medium');
-
-        res.sendFile(imagePath);
-    });
-
-    server.put('/series/:id/poster', authMiddleWare.requiresPermission('libraries.manage'), upload, async function (req: OblectoRequest, res: Response) {
-        const show = await Series.findByPk(req.params.id);
-
-        if (!show) {
-            return res.status(404).send({ message: 'Series does not exist' });
-        }
-
-        await saveArtwork(oblecto, firstUpload(req.files), 'poster', size => oblecto.artworkUtils.seriesPosterPath(show, size));
-
-        res.send(['success']);
     });
 
     server.get('/shows/search/:name', authMiddleWare.requiresAuth, async function (req: OblectoRequest, res: Response) {

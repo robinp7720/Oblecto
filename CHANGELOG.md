@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Artwork
+
+- Set shared language preferences in Settings → Artwork. Automatic selection checks preferred languages across providers, then untagged images. Other languages are opt-in.
+- Library managers can preview, filter, choose, upload and remove posters, backdrops and episode banners from the title’s More actions menu. Series backdrops now support uploads.
+- Artwork maintenance respects manual choices and older originals, refreshes automatic choices after language changes and repairs resized copies. The original remains available while new copies are generated.
+
 ### Library cleanup, browsing and imports
 
 - The web app uses original-resolution artwork for Home, movie, series and episode backdrops so they stay sharper on large displays.

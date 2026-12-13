@@ -35,5 +35,5 @@ export interface TvdbClient {
     getSeriesById(id: number): Promise<TvdbSeries>;
     getEpisodesBySeriesId(id: number): Promise<TvdbEpisode[]>;
     getEpisodeById(id: number): Promise<TvdbEpisode>;
-    getSeriesPosters(id: number): Promise<Array<{ fileName: string }>>;
+    getSeriesPosters(id: number, options?: { lang: string }): Promise<Array<{ fileName: string; language?: string }>>;
 }

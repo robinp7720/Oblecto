@@ -29,8 +29,7 @@ import ArtworkUtils from '../artwork/ArtworkUtils.js';
 import MovieArtworkCollector from '../artwork/movies/MovieArtworkCollector.js';
 import SeriesArtworkCollector from '../artwork/series/SeriesArtworkCollector.js';
 
-import SeriesArtworkDownloader from '../artwork/series/SeriesArtworkDownloader.js';
-import MovieArtworkDownloader from '../artwork/movies/MovieArtworkDownloader.js';
+import ArtworkService from '../artwork/ArtworkService.js';
 
 import FileUpdater from '../updaters/files/FileUpdater.js';
 import SeriesUpdater from '../updaters/series/SeriesUpdater.js';
@@ -75,8 +74,7 @@ export default class Oblecto {
     public movieIndexer!: MovieIndexer;
     public seriesCollector!: SeriesCollector;
     public movieCollector!: MovieCollector;
-    public seriesArtworkDownloader!: SeriesArtworkDownloader;
-    public movieArtworkDownloader!: MovieArtworkDownloader;
+    public artwork!: ArtworkService;
     public movieArtworkCollector!: MovieArtworkCollector;
     public seriesArtworkCollector!: SeriesArtworkCollector;
     public artworkUtils!: ArtworkUtils;
@@ -143,13 +141,11 @@ export default class Oblecto {
         this.seriesCollector = new SeriesCollector(this);
         this.movieCollector = new MovieCollector(this);
 
-        this.seriesArtworkDownloader = new SeriesArtworkDownloader(this);
-        this.movieArtworkDownloader = new MovieArtworkDownloader(this);
-
         this.movieArtworkCollector = new MovieArtworkCollector(this);
         this.seriesArtworkCollector = new SeriesArtworkCollector(this);
         this.artworkUtils = new ArtworkUtils(this);
         this.imageScaler = new ImageScaler(this);
+        this.artwork = new ArtworkService(this);
 
         this.fileUpdater = new FileUpdater(this);
         this.seriesUpdater = new SeriesUpdater(this);

@@ -1,54 +1,47 @@
+import { join } from 'node:path';
 import type { Dependencies } from '../contracts.js';
-import type { Episode } from '../../models/episode.js';
-import type { Series } from '../../models/series.js';
-import type { Movie } from '../../models/movie.js';
 import type { Person } from '../../models/person.js';
+import type { ArtworkTarget } from './providers.js';
 
-type ServiceDependencies = Dependencies<never, 'artwork' | 'assets'>;
+type ServiceDependencies = Dependencies<never, 'assets'>;
+type Item = { id: number };
 
 export default class ArtworkUtils {
-    public oblecto: ServiceDependencies;
+    constructor(public oblecto: ServiceDependencies) {}
 
-    constructor(oblecto: ServiceDependencies) {
-        this.oblecto = oblecto;
+    private path(folder: string, item: Item, size?: string): string {
+        const variant = size !== undefined && ['small', 'medium', 'large'].includes(size) ? size : 'original';
+        return join(folder, variant, `${item.id}.jpg`);
     }
 
-    episodeBannerPath(episode: Episode, size?: string): string {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-member-access
-        if (size !== undefined && size !== '' && (this.oblecto.config.artwork.banner as any)[size] !== undefined)
-            return `${this.oblecto.config.assets.episodeBannerLocation}/${size}/${episode.id}.jpg`;
-        return `${this.oblecto.config.assets.episodeBannerLocation}/original/${episode.id}.jpg`;
+    episodeBannerPath(episode: Item, size?: string): string {
+        return this.path(this.oblecto.config.assets.episodeBannerLocation, episode, size);
     }
 
-    seriesPosterPath(series: Series, size?: string): string {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-member-access
-        if (size !== undefined && size !== '' && (this.oblecto.config.artwork.poster as any)[size] !== undefined)
-            return `${this.oblecto.config.assets.showPosterLocation}/${size}/${series.id}.jpg`;
-        return `${this.oblecto.config.assets.showPosterLocation}/original/${series.id}.jpg`;
+    seriesPosterPath(series: Item, size?: string): string {
+        return this.path(this.oblecto.config.assets.showPosterLocation, series, size);
     }
 
-    seriesFanartPath(series: Series, size?: string): string {
-        const sizes = this.oblecto.config.artwork.fanart as Record<string, number>;
-        const variant = size && sizes[size] !== undefined ? size : 'original';
-
-        return `${this.oblecto.config.assets.showFanartLocation}/${variant}/${series.id}.jpg`;
+    seriesFanartPath(series: Item, size?: string): string {
+        return this.path(this.oblecto.config.assets.showFanartLocation, series, size);
     }
 
-    moviePosterPath(movie: Movie, size?: string): string {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-member-access
-        if (size !== undefined && size !== '' && (this.oblecto.config.artwork.poster as any)[size] !== undefined)
-            return `${this.oblecto.config.assets.moviePosterLocation}/${size}/${movie.id}.jpg`;
-        return `${this.oblecto.config.assets.moviePosterLocation}/original/${movie.id}.jpg`;
+    moviePosterPath(movie: Item, size?: string): string {
+        return this.path(this.oblecto.config.assets.moviePosterLocation, movie, size);
     }
 
-    movieFanartPath(movie: Movie, size?: string): string {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-member-access
-        if (size !== undefined && size !== '' && (this.oblecto.config.artwork.fanart as any)[size] !== undefined)
-            return `${this.oblecto.config.assets.movieFanartLocation}/${size}/${movie.id}.jpg`;
-        return `${this.oblecto.config.assets.movieFanartLocation}/original/${movie.id}.jpg`;
+    movieFanartPath(movie: Item, size?: string): string {
+        return this.path(this.oblecto.config.assets.movieFanartLocation, movie, size);
     }
 
     personProfilePath(person: Person, size = 'medium'): string {
         return `${this.oblecto.config.assets.personProfileLocation}/${size}-${person.id}.jpg`;
     }
+}
+
+export function artworkPath(utils: Dependencies<'artworkUtils'>['artworkUtils'], target: ArtworkTarget): (size?: string) => string {
+    const { type, kind, item } = target;
+    if (type === 'episode') return (size?: string) => utils.episodeBannerPath(item, size);
+    if (type === 'movie') return (size?: string) => kind === 'poster' ? utils.moviePosterPath(item, size) : utils.movieFanartPath(item, size);
+    return (size?: string) => kind === 'poster' ? utils.seriesPosterPath(item, size) : utils.seriesFanartPath(item, size);
 }

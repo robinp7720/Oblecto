@@ -105,6 +105,8 @@ Oblecto reads `OBLECTO_CONFIG_PATH`, or `/etc/oblecto/config.json`. Anything the
 | `streaming.trickplay`, `streaming.trickplayInterval`, `streaming.detectSegments` | Generate seek thumbnails (on), every 10 seconds (1–60); detect intro/credit segments (on). Existing libraries: Settings → Maintenance → Analyse playback |
 | `streaming.encoderMode` | `segment` (default) or opt-in `window` for sequential HLS production in bounded 12-second runs; see performance acceptance in [streaming](docs/STREAMING.md) |
 | `streaming`, `transcoding` | Playback cache, encoder limits and hardware encoding; see [docs/STREAMING.md](docs/STREAMING.md) |
+| `artwork.languages` | Ordered language codes for shared library images, default `["en"]` |
+| `artwork.allowOtherLanguages` | Allow other languages after preferred and untagged images, default `false` |
 | `assets`, `artwork` | Where artwork, avatars and seek thumbnails (`assets.trickplayLocation`) are stored, and the sizes artwork is scaled to |
 | `federation`, `seedboxes` | Federation with other Oblecto servers ([docs/FEDERATION.md](docs/FEDERATION.md)) and seedbox imports |
 | `web.enabled` | Serve the web app (on) |
@@ -114,6 +116,14 @@ If a seedbox import is missing, open **Settings → Seedboxes** and refresh **Im
 Oblecto refuses to start without a config file or a signing secret, and says why. Startup awaits database migration, group initialization and playback cache preparation before opening the APIs. If required startup fails, acquired services and the database are closed.
 
 On SIGINT or SIGTERM, Oblecto stops accepting requests and polling seedboxes, drains accepted background jobs (including their follow-up work), ends playback, and closes the database last. Cleanup continues if a service fails, and failures produce a nonzero exit. The shutdown deadline is 15 seconds; work still running at that deadline is interrupted. Requests arriving on existing HTTP connections during shutdown receive HTTP 503.
+
+## Choosing artwork
+
+In **Settings → Artwork**, enter preferred language codes in order. For example, `fr-CA, en` tries Canadian French, other French images, English, then untagged artwork. Oblecto compares language tags across providers. An untagged image may still contain text. The web app and Jellyfin share these images across accounts.
+
+After changing languages or widths, run **Settings → Maintenance → Artwork** for movies or TV. This fills gaps, repairs resized copies and reconsiders automatic choices when the language settings change. If a replacement cannot be downloaded, the current image stays in place. Oblecto keeps a small `.jpg.json` file beside each new original to remember its source and selection mode. Include these files in backups.
+
+For an individual title, open **More actions → Manage artwork** with library management permission. Choose a poster, backdrop or episode banner, filter by language, upload a file or remove the current image. Reveal hidden episode details first if you use spoiler protection. Choose **Use automatic selection** and apply it to replace a manual choice or an older image. Maintenance preserves uploads, manual choices and original files with no selection record.
 
 ## Groups and permissions
 

@@ -1,3 +1,4 @@
+import { artworkLanguage } from '../artwork/languages.js';
 import { validateFederation } from '../federation/validation.js';
 import { parseSubnet } from '../network/localNetwork.js';
 import defaults from '../../../res/config.json';
@@ -52,9 +53,17 @@ export function validateSettings(updates: unknown, current?: Record<string, unkn
             if (field in template && template[field] !== null && kind(entry) !== kind(template[field])) errors[key] = `Expected ${kind(template[field]) === 'array' ? 'a list' : kind(template[field]) === 'object' ? 'a group of settings' : `a ${kind(template[field])}`}.`;
             if (current && section === 'authentication' && field === 'secret' && entry !== '***' && (typeof entry !== 'string' || entry.trim().length < 16 || entry === 'secret')) errors[key] = 'Use a random value of at least 16 characters.';
             if (field === 'directories' && (!Array.isArray(entry) || entry.some(item => !isRecord(item) || typeof item.path !== 'string' || !item.path.trim() || item.path.includes('\0')))) errors[key] = 'Enter valid library paths.';
-            if (section === 'artwork') {
+            if (section === 'artwork' && field === 'languages') {
+                const tags = Array.isArray(entry) ? entry.map(artworkLanguage) : [];
+                if (!tags.length || tags.length > 10 || tags.includes(null) || new Set(tags).size !== tags.length)
+                    errors[key] = 'Enter 1 to 10 distinct language codes, such as en or pt-BR.';
+                continue;
+            }
+            if (section === 'artwork' && field !== 'allowOtherLanguages') {
                 if (!['poster', 'fanart', 'banner'].includes(field) || !isRecord(entry)) { errors[key] = 'Expected image widths.'; continue; }
-                for (const size of ['small', 'medium', 'large']) {
+                const sizes = ['small', 'medium', 'large'];
+                if (Object.keys(entry).some(size => !sizes.includes(size))) errors[key] = 'Use small, medium and large widths.';
+                for (const size of sizes) {
                     if (!Number.isSafeInteger(entry[size]) || Number(entry[size]) <= 0) errors[`${key}.${size}`] = 'Enter a positive whole number of pixels.';
                 }
             }

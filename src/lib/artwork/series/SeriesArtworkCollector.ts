@@ -1,63 +1,41 @@
 import { Episode } from '../../../models/episode.js';
 import { Series } from '../../../models/series.js';
-import { fileExists } from '../../../submodules/utils.js';
+import { collectArtwork } from '../storage.js';
 
 import type { Dependencies } from '../../contracts.js';
 
-type ServiceDependencies = Dependencies<'artworkUtils' | 'queue', never>;
+type ServiceDependencies = Dependencies<'artworkUtils' | 'queue', 'artwork'>;
 
 export default class SeriesArtworkCollector {
-    public oblecto: ServiceDependencies;
+    constructor(private oblecto: ServiceDependencies) {}
 
-    /**
-     *
-     * @param oblecto - Required services and configuration
-     */
-    constructor(oblecto: ServiceDependencies) {
-        this.oblecto = oblecto;
-    }
-
-    /**
-     *
-     * @param episode - Episode for which to download the episode banner for
-     */
     async collectArtworkEpisodeBanner(episode: Episode): Promise<void> {
-        if (await fileExists(this.oblecto.artworkUtils.episodeBannerPath(episode))) return;
+        if (!await collectArtwork(this.oblecto, 'banner', size => this.oblecto.artworkUtils.episodeBannerPath(episode, size))) return;
 
         this.oblecto.queue.queueJob('downloadEpisodeBanner', episode);
     }
 
-    /**
-     *
-     * @param series - Series for which to download the series poster for
-     */
     async collectArtworkSeriesPoster(series: Series): Promise<void> {
-        if (await fileExists(this.oblecto.artworkUtils.seriesPosterPath(series))) return;
+        if (!await collectArtwork(this.oblecto, 'poster', size => this.oblecto.artworkUtils.seriesPosterPath(series, size))) return;
 
         this.oblecto.queue.queueJob('downloadSeriesPoster', series);
     }
 
-    /**
-     *
-     */
     async collectAllEpisodeBanners(): Promise<void> {
-        const episodes = await Episode.findAll();
+        const episodes = await Episode.findAll({ attributes: ['id', 'tvdbid', 'SeriesId', 'episodeName', 'airedSeason', 'airedEpisodeNumber'] });
 
         for (const episode of episodes) {
             await this.collectArtworkEpisodeBanner(episode);
         }
     }
 
-    /**
-     *
-     */
     async collectArtworkSeriesFanart(series: Series): Promise<void> {
-        if (await fileExists(this.oblecto.artworkUtils.seriesFanartPath(series))) return;
+        if (!await collectArtwork(this.oblecto, 'fanart', size => this.oblecto.artworkUtils.seriesFanartPath(series, size))) return;
         this.oblecto.queue.queueJob('downloadSeriesFanart', series);
     }
 
     async collectAllSeriesPosters(): Promise<void> {
-        const allSeries = await Series.findAll();
+        const allSeries = await Series.findAll({ attributes: ['id', 'tmdbid', 'tvdbid'] });
 
         for (const series of allSeries) {
             await this.collectArtworkSeriesPoster(series);
@@ -65,9 +43,6 @@ export default class SeriesArtworkCollector {
         }
     }
 
-    /**
-     *
-     */
     async collectAll(): Promise<void> {
         await this.collectAllSeriesPosters();
         await this.collectAllEpisodeBanners();

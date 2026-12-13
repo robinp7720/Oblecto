@@ -11,7 +11,9 @@ import sharp from 'sharp';
 import { Sequelize } from 'sequelize';
 import type { UploadedFile } from 'express-fileupload';
 import { saveArtwork, ArtworkUploadError } from '../../src/lib/artwork/ArtworkUpload.js';
-import movieRoutes from '../../src/submodules/REST/routes/movies.js';
+import artworkRoutes from '../../src/submodules/REST/routes/artwork.js';
+import ArtworkService from '../../src/lib/artwork/ArtworkService.js';
+import ArtworkUtils from '../../src/lib/artwork/ArtworkUtils.js';
 import { MAX_UPLOAD_BYTES } from '../../src/submodules/REST/middleware/upload.js';
 import { issueAccessToken } from '../../src/lib/auth/tokens.js';
 import { ADMIN_GROUP, seedGroups } from '../../src/lib/auth/permissions.js';
@@ -45,7 +47,7 @@ describe('Artwork uploads', () => {
         jobs = [];
         oblecto = {
             config: { artwork: { poster: { small: 100, large: 1000 }, fanart: { medium: 500 }, banner: { small: 100 } } },
-            queue: { pushJob: (id: string, attr: unknown) => jobs.push({ id, attr }) }
+            queue: { registerJob: () => {}, pushJob: (id: string, attr: unknown) => jobs.push({ id, attr }) }
         };
     });
 
@@ -121,22 +123,28 @@ describe('Artwork uploads', () => {
 
             admin = await User.create({ username: 'admin', name: 'Admin', email: null, password: null, avatar: null, groupId: admins.id });
             viewer = await User.create({ username: 'viewer', name: 'Viewer', email: null, password: null, avatar: null, groupId: null });
-            movie = await Movie.create({ movieName: 'Poster test' } as any);
+            movie = await Movie.create({ movieName: 'Poster test', tmdbid: 42 } as any);
         });
 
         beforeEach(async () => {
             oblecto.config.assets = { moviePosterLocation: path.join(root, 'moviePosters') };
-            oblecto.artworkUtils = { moviePosterPath: (_movie: Movie, size?: string) => path.join(root, 'moviePosters', size ?? 'original', `${movie.id}.jpg`) };
-
+            oblecto.config['fanart.tv'] = { key: '' };
+            oblecto.config.artwork.languages = ['fr'];
+            oblecto.artworkUtils = new ArtworkUtils(oblecto);
+            oblecto.tmdb = { movieImages: async () => ({ posters: [
+                { file_path: '/english.jpg', iso_639_1: 'en' },
+                { file_path: '/french.jpg', iso_639_1: 'fr' }
+            ] }) };
+            oblecto.artwork = new ArtworkService(oblecto, async () => image(200, 300));
             const app = express();
-
+            app.use(express.json());
             app.use((req: any, _res: Response, next: NextFunction) => {
                 const [scheme, credentials] = (req.headers.authorization ?? '').split(' ');
 
                 if (credentials) req.authorization = { scheme, credentials };
                 next();
             });
-            movieRoutes(app, oblecto);
+            artworkRoutes(app, oblecto);
             app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
                 res.status((err.statusCode as number) || 500).json({ message: err.message });
             });
@@ -153,6 +161,33 @@ describe('Artwork uploads', () => {
 
             assert.equal(response.status, 200);
             assert.equal((await sharp(path.join(root, 'moviePosters', 'original', `${movie.id}.jpg`)).metadata()).format, 'jpeg');
+        });
+
+        it('restricts discovery, selection and removal to library managers and serves the original during scaling', async () => {
+            const url = `${base}/movie/${movie.id}/poster`;
+            const request = (user: User, suffix: string, method = 'GET', body?: object) => fetch(url + suffix, {
+                method, headers: { Authorization: `Bearer ${issueAccessToken(user, config.authentication)}`, 'Content-Type': 'application/json' },
+                body: JSON.stringify(body)
+            });
+            assert.equal((await fetch(url + '/candidates')).status, 401);
+            assert.equal((await request(viewer, '/candidates')).status, 403);
+            assert.equal((await request(viewer, '/select', 'POST', { id: 'automatic' })).status, 403);
+            assert.equal((await request(viewer, '', 'DELETE')).status, 403);
+            const list = async () => (await (await request(admin, '/candidates')).json()) as Awaited<ReturnType<ArtworkService['list']>>;
+            const { current, candidates } = await list();
+            assert.equal(current, null);
+            assert.deepEqual(candidates.map(c => [c.language, c.eligible]), [['fr', true], ['en', false]]);
+            assert.equal((await request(admin, '/select', 'POST', { id: 'https://example.test/a.jpg' })).status, 400);
+            assert.equal((await request(admin, '/select', 'POST', { id: '0'.repeat(64) })).status, 404);
+            assert.equal((await request(admin, '/select', 'POST', { id: candidates[1].id })).status, 200);
+            assert.equal((await list()).current?.mode, 'selected');
+            const poster = await fetch(url + '?size=small');
+            assert.equal(poster.status, 200);
+            assert.equal(poster.headers.get('content-type'), 'image/jpeg');
+            assert.equal((await request(admin, '/select', 'POST', { id: 'automatic' })).status, 200);
+            assert.equal((await list()).current?.mode, 'automatic');
+            assert.equal((await request(admin, '', 'DELETE')).status, 200);
+            assert.equal((await fetch(url)).status, 404);
         });
 
         it('refuses anonymous and unprivileged uploads', async () => {

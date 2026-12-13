@@ -1,11 +1,12 @@
 # Oblecto roadmap
 
-Status of the feature tracks this file used to plan in detail, as of 7 November 2026 (after 1.0.1). Pick open work from "Next".
+Status of the feature tracks this file used to plan in detail, as of 13 December 2026 (after 1.0.1). Pick open work from "Next".
 
 ## Done
 
 | Track | Where it lives |
 |---|---|
+| Shared artwork languages, provider selection, uploads and maintenance | `src/lib/artwork/`, [artwork management](docs/API.md#artwork-management) |
 | Typed job names/payloads and runtime registration guards, including seedbox imports | `src/lib/queue/jobs.ts`, queue runtime/type contract tests |
 | Playback encoding/hardware fallback and asset delivery separated from session management | `src/lib/playback/SegmentEncoder.ts`, `AssetDelivery.ts` |
 | Narrow service/configuration dependencies and validated TVDB responses | `src/lib/contracts.ts`, `src/lib/common/TvdbAdapter.ts` |
@@ -52,6 +53,8 @@ Status of the feature tracks this file used to plan in detail, as of 7 November 
 - **Jellyfin.** QuickConnect, device and session lists, remote control of Jellyfin apps, creating and deleting users, library folder management, and creating collections and playlists. See `src/lib/embyEmulation/PLAN.md` for the full list.
 
 ## Change log
+
+- 2026-12-13 Added language-aware artwork retrieval and management for movies, series and episodes.
 
 - 2026-11-07: Completed typed queues, playback encoding/delivery extraction, narrowed domain dependencies, validated provider/request boundaries, and typechecking across backend tests. Added library-settings HTTP and malformed-input regression coverage.
 

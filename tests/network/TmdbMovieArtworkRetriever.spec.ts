@@ -1,34 +1,14 @@
-/* eslint-disable @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-call */
 import assert from 'node:assert/strict';
-
-import TmdbMovieArtworkRetriever from '../../src/lib/artwork/movies/artworkRetrievers/TmdbMovieArtworkRetriever.js';
-import Queue from '../../src/lib/queue/index.js';
 import { MovieDb } from 'moviedb-promise';
+import { tmdbImages } from '../../src/lib/artwork/providers.js';
+import { TMDB_KEY } from './keys.js';
 
-import { FANART_KEY, TMDB_KEY } from './keys.js';
-
-
-
-const TMDBID_TEST_ID = 299534;
-
-const oblecto = {
-    queue: new Queue(1),
-    config: { 'fanart.tv': { key: FANART_KEY } },
-    tmdb: new MovieDb(TMDB_KEY)
-};
-
-describe('Tmdb Movie Artwork Retriever', function () {
-    const ArtworkRetriever = new TmdbMovieArtworkRetriever(oblecto);
-
-    it('Fanart artwork retrieval using TMDBID', async function () {
-        const images = await ArtworkRetriever.retrieveFanart({ tmdbid: TMDBID_TEST_ID });
-
-        assert.ok(images.length > 1);
-    });
-
-    it('Poster artwork retrieval using TMDBID', async function () {
-        const images = await ArtworkRetriever.retrievePoster({ tmdbid: TMDBID_TEST_ID });
-
-        assert.ok(images.length > 1);
-    });
+describe('Tmdb Movie Artwork Retriever', () => {
+    const tmdb = new MovieDb(TMDB_KEY);
+    for (const kind of ['backdrops', 'posters'] as const) {
+        it(`retrieves movie ${kind}`, async () => {
+            const images = await tmdb.movieImages({ id: 299534 });
+            assert.ok(tmdbImages(images[kind]).length > 1);
+        });
+    }
 });

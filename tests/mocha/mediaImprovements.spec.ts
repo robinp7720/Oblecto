@@ -218,13 +218,13 @@ describe('Credit replacement', () => {
 
 describe('Series landscape artwork', () => {
     it('downloads TMDB backdrops to an isolated directory and queues configured sizes', async () => {
-        const { mkdtemp, rm, access, writeFile } = await import('node:fs/promises');
+        const { mkdtemp, rm, access } = await import('node:fs/promises');
         const { tmpdir } = await import('node:os');
         const { join, dirname } = await import('node:path');
         const { default: ArtworkUtils } = await import('../../src/lib/artwork/ArtworkUtils.js');
-        const { default: SeriesArtworkDownloader } = await import('../../src/lib/artwork/series/SeriesArtworkDownloader.js');
+        const { default: ArtworkService } = await import('../../src/lib/artwork/ArtworkService.js');
         const { default: SeriesArtworkCollector } = await import('../../src/lib/artwork/series/SeriesArtworkCollector.js');
-        const { default: Downloader } = await import('../../src/lib/downloader/index.js');
+        const { default: sharp } = await import('sharp');
         const root = await mkdtemp(join(tmpdir(), 'oblecto-fanart-'));
         const jobs: Array<{ name: string; payload: any }> = [];
         const oblecto: any = {
@@ -233,28 +233,28 @@ describe('Series landscape artwork', () => {
             queue: { registerJob: () => {}, queueJob: (name: string, payload: any) => jobs.push({ name, payload }), pushJob: (name: string, payload: any) => jobs.push({ name, payload }) }
         };
         oblecto.artworkUtils = new ArtworkUtils(oblecto);
-        const originalDownload = Downloader.attemptDownload;
+        const artwork = new ArtworkService(oblecto, async url => {
+            assert.equal(url, 'https://image.tmdb.org/t/p/original/scene.jpg');
+            return sharp({ create: { width: 320, height: 180, channels: 3, background: 'red' } }).jpeg().toBuffer();
+        });
         try {
-            Downloader.attemptDownload = async (urls, path) => {
-                assert.deepEqual(urls, ['https://image.tmdb.org/t/p/original/scene.jpg']);
-                await access(dirname(path));
-                await writeFile(path, 'fixture');
-            };
             const series = { id: 1, tmdbid: 2 } as never;
             const collector = new SeriesArtworkCollector(oblecto);
             await collector.collectArtworkSeriesFanart(series);
             assert.equal(jobs.shift()?.name, 'downloadSeriesFanart');
-            await new SeriesArtworkDownloader(oblecto).downloadSeriesFanart(series);
+            await artwork.collect({ type: 'series', kind: 'fanart', item: series });
             assert.deepEqual(jobs.map(job => [job.name, job.payload.width]), [['rescaleImage', 320], ['rescaleImage', 1280]]);
-            for (const job of jobs) await access(dirname(job.payload.to));
+            for (const job of jobs) {
+                await access(dirname(job.payload.to));
+                await sharp(job.payload.from).resize(job.payload.width).toFile(job.payload.to);
+            }
             jobs.length = 0;
             await collector.collectArtworkSeriesFanart(series);
             assert.equal(jobs.length, 0);
             oblecto.tmdb.tvImages = async () => ({ backdrops: [] });
-            await new SeriesArtworkDownloader(oblecto).downloadSeriesFanart({ id: 3, tmdbid: 4 } as never);
+            await artwork.collect({ type: 'series', kind: 'fanart', item: { id: 3, tmdbid: 4 } as never });
             assert.equal(jobs.length, 0);
         } finally {
-            Downloader.attemptDownload = originalDownload;
             await rm(root, { recursive: true, force: true });
         }
     });

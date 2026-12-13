@@ -12,6 +12,7 @@ type AssetConfig = {
         movieFanartLocation: string;
         moviePosterLocation: string;
         showPosterLocation: string;
+        showFanartLocation?: string;
         episodeBannerLocation: string;
     };
 };
@@ -28,6 +29,7 @@ export default function generateAssetDirectories(config: AssetConfig): void {
     // Create directories for image assets
     for (const size in config.artwork.fanart) {
         createDirectory(`${config.assets.movieFanartLocation}/${size}`);
+        if (config.assets.showFanartLocation !== undefined) createDirectory(`${config.assets.showFanartLocation}/${size}`);
     }
 
     for (const size in config.artwork.poster) {
@@ -40,6 +42,7 @@ export default function generateAssetDirectories(config: AssetConfig): void {
     }
 
     const size = 'original';
+    if (config.assets.showFanartLocation !== undefined) createDirectory(`${config.assets.showFanartLocation}/${size}`);
 
     createDirectory(`${config.assets.movieFanartLocation}/${size}`);
     createDirectory(`${config.assets.moviePosterLocation}/${size}`);

@@ -302,3 +302,26 @@ test('@desktop @phone storage usage compares local files and drills into a serie
   await expect(page.getByRole('link', { name: 'Mirage' })).toHaveAttribute('href', '/movie/42')
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 })
+
+test('@desktop @phone artwork preferences validate and save separately from image widths', async ({ page }) => {
+  const updates = []
+  await boot(page, '/settings/artwork', async route => {
+    if (route.request().method() !== 'PATCH') return false
+    updates.push(route.request().postDataJSON())
+    await reply(route, config())
+    return true
+  })
+  const field = page.getByLabel('Preferred artwork languages')
+  await expect(field).toHaveValue('en')
+  await field.fill('fr, FR')
+  await field.blur()
+  await expect(field).toHaveAttribute('aria-invalid', 'true')
+  await field.fill('fr-CA, de')
+  await field.blur()
+  await page.getByRole('button', { name: 'Save changes' }).click()
+  await expect.poll(() => updates.length).toBe(1)
+  await page.getByText('Allow other languages as a last resort').click()
+  await expect.poll(() => updates.length).toBe(2)
+  expect(updates).toEqual([{ artwork: { languages: ['fr-CA', 'de'] } }, { artwork: { allowOtherLanguages: true } }])
+  await expect(page.getByLabel('TV show fanart folder')).toBeEnabled()
+})

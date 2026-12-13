@@ -450,3 +450,39 @@ test('@desktop detail navigation ignores a stale core response', async ({ page }
   await expect(page.getByRole('heading', { name: 'Arrival', exact: true })).toHaveCount(0)
   await expect(page.getByRole('heading', { name: 'Second title', exact: true })).toBeVisible()
 })
+
+test('@desktop @phone movie artwork upload keeps the preview on rejection and refreshes the title after success', async ({ page }) => {
+  const uploads = []
+  const images = []
+  await boot(page, '/movie/1', async (route, url) => {
+    if (url.pathname === '/api/v1/me') { await reply(route, { id: 1, permissions: ['libraries.manage'] }); return true }
+    if (url.pathname === '/movie/1/info') { await reply(route, movie); return true }
+    if (url.pathname === '/movie/1/poster/candidates') {
+      await reply(route, { policy: { languages: ['en'] }, candidates: [], current: null, failed: [] })
+      return true
+    }
+    if (url.pathname === '/movie/1/poster' && route.request().method() === 'PUT') {
+      uploads.push(route.request().headers()['content-type'])
+      if (uploads.length === 1) await reply(route, { message: 'Choose a portrait image' }, 422)
+      else await reply(route, ['success'])
+      return true
+    }
+    if (url.pathname === '/movie/1/fanart') images.push(url.searchParams.get('v'))
+  })
+  await openMovieActions(page)
+  await page.getByRole('button', { name: 'Manage artwork' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Manage artwork' })
+  await expect(dialog.getByText('No current artwork')).toBeVisible()
+  const input = dialog.locator('input[type=file]')
+  const file = (width, height) => ({ name: 'cover.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"/>`) })
+  await input.setInputFiles(file(320, 180))
+  await dialog.getByRole('button', { name: 'Apply poster' }).click()
+  await expect(dialog.getByRole('alert')).toHaveText('Choose a portrait image')
+  await expect(dialog.getByAltText('Upload preview')).toBeVisible()
+  await input.setInputFiles(file(200, 300))
+  await dialog.getByRole('button', { name: 'Apply poster' }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(uploads).toHaveLength(2)
+  expect(uploads.every(value => value.startsWith('multipart/form-data; boundary='))).toBe(true)
+  await expect.poll(() => images.some(Boolean)).toBe(true)
+})

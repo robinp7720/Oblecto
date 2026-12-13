@@ -10,9 +10,6 @@ import { File } from '../../../models/file.js';
 import { Stream } from '../../../models/stream.js';
 import Oblecto from '../../../lib/oblecto/index.js';
 import { OblectoRequest } from '../index.js';
-import { saveArtwork } from '../../../lib/artwork/ArtworkUpload.js';
-import { firstUpload } from '../../../lib/users/avatars.js';
-import upload from '../middleware/upload.js';
 import { containsText } from '../../../lib/common/textSearch.js';
 import { creditsFor } from '../../../lib/library/credits.js';
 import { buildEpisodeContext } from './helpers/episodeContext.js';
@@ -58,31 +55,6 @@ export default (server: Express, oblecto: Oblecto) => {
         });
 
         res.send(results);
-    });
-
-    // Endpoint to get a banner image for an episode based on the local episode ID
-    // Public on purpose: the web UI and Jellyfin apps load artwork with plain <img> requests, which
-    // cannot carry a token. Artwork reveals titles in the library, nothing about users. See SECURITY.md.
-    server.get('/episode/:id/banner', async function (req: OblectoRequest, res: Response) {
-        const episode = await Episode.findByPk(req.params.id, { include: [File] });
-
-        if (!episode) return res.status(404).send({ message: 'Episode does not exist' });
-
-        const imagePath = oblecto.artworkUtils.episodeBannerPath(episode, (req.combined_params?.size as string) || 'medium');
-
-        res.sendFile(imagePath);
-    });
-
-    server.put('/episode/:id/banner', authMiddleWare.requiresPermission('libraries.manage'), upload, async function (req: OblectoRequest, res: Response) {
-        const episode = await Episode.findByPk(req.params.id, { include: [File] });
-
-        if (!episode) {
-            return res.status(404).send({ message: 'Episode does not exist' });
-        }
-
-        await saveArtwork(oblecto, firstUpload(req.files), 'banner', size => oblecto.artworkUtils.episodeBannerPath(episode, size));
-
-        res.send(['success']);
     });
 
     // Endpoint to list all stored files for the specific episode

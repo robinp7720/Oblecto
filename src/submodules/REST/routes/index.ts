@@ -1,3 +1,4 @@
+import artwork from './artwork.js';
 import statistics from './v1/statistics.js';
 import federation from './v1/federation.js';
 import auth from './auth.js';
@@ -28,6 +29,7 @@ export default (server: Express, oblecto: Oblecto): void => {
     }
 
     auth(server, oblecto);
+    artwork(server, oblecto);
     episodes(server, oblecto);
     streaming(server, oblecto);
     files(server, oblecto);

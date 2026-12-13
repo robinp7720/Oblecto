@@ -72,6 +72,7 @@ test('@desktop @phone series additions preserve focused actions, saved lists, sc
   await page.getByRole('button', { name: 'Add to watchlist', exact: true }).click()
   await page.getByRole('button', { name: 'More series actions', exact: true }).click()
   await expect(page.getByRole('link', { name: 'Library tools', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Manage artwork' })).toHaveCount(0)
   await page.getByRole('button', { name: 'Add to favourites', exact: true }).click()
   await page.getByRole('button', { name: 'Remove from favourites', exact: true }).focus()
   await page.keyboard.press('Escape')
@@ -213,4 +214,84 @@ test('@desktop @phone regular viewers cannot open the library workspace', async 
   })
   await expect(page).toHaveURL(/settings\/account/)
   expect(requested).toBe(false)
+})
+
+test('@desktop @phone managers can choose and remove a series backdrop', async ({ page }, testInfo) => {
+  const writes = []
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  const preview = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="160" height="90"><rect width="100%" height="100%" fill="teal"/></svg>')
+  await boot(page, '/series/8', async (route, url) => {
+    if (url.pathname === '/series/8/info') { await reply(route, show); return true }
+    if (url.pathname === '/series/8/episodes') { await reply(route, episodes); return true }
+    if (url.pathname.endsWith('/candidates')) {
+      await reply(route, {
+        policy: { languages: ['fr'], allowOtherLanguages: false },
+        current: { mode: 'legacy' }, failed: ['TVDB'],
+        candidates: ['fr', 'es', null].map((language, index) => ({ id: String(index).repeat(64), preview, language, provider: 'TMDb', eligible: index !== 1 }))
+      })
+      return true
+    }
+    const method = route.request().method()
+    if (method === 'POST' || method === 'DELETE') {
+      writes.push([url.pathname, method, route.request().postDataJSON()])
+      await reply(route, ['success'])
+      return true
+    }
+    if (url.pathname.endsWith('/fanart') || url.pathname.endsWith('/poster')) {
+      await route.fulfill({ contentType: 'image/svg+xml', headers, body: decodeURIComponent(preview.split(',')[1]) })
+      return true
+    }
+  }, 'off', ['libraries.manage'])
+  const open = async () => {
+    await page.getByRole('button', { name: 'More series actions' }).click()
+    await page.getByRole('button', { name: 'Manage artwork' }).click()
+    await page.getByRole('button', { name: 'Backdrop', exact: true }).click()
+  }
+  await open()
+  const dialog = page.getByRole('dialog', { name: 'Manage artwork' })
+  await expect(dialog.getByText('Could not reach TVDB.')).toBeVisible()
+  await dialog.getByLabel('Filter by artwork language').selectOption('es')
+  await expect(dialog.getByText('TMDb · fr')).toHaveCount(0)
+  await dialog.getByRole('button', { name: /TMDb · es/ }).click()
+  await expect(dialog.getByRole('button', { name: /TMDb · es/ })).toHaveAttribute('aria-pressed', 'true')
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await page.screenshot({ path: testInfo.outputPath('artwork.png') })
+  await dialog.getByRole('button', { name: 'Apply backdrop' }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(writes).toEqual([['/series/8/fanart/select', 'POST', { id: '1'.repeat(64) }]])
+  await open()
+  await dialog.getByRole('button', { name: 'Remove' }).click()
+  await page.getByRole('button', { name: 'Remove image' }).click()
+  await expect.poll(() => writes.length).toBe(2)
+  expect(writes[1].slice(0, 2)).toEqual(['/series/8/fanart', 'DELETE'])
+  expect(errors).toEqual([])
+})
+
+test('@desktop @phone managers reveal spoilers before browsing episode artwork', async ({ page }) => {
+  const choices = []
+  await boot(page, '/episode/2', async (route, url) => {
+    if (url.pathname === '/episode/2/info') { await reply(route, { ...episodes[1], Series: show }); return true }
+    if (url.pathname === '/episode/2/banner/candidates') {
+      await reply(route, { policy: { languages: ['en'] }, current: null, failed: [], candidates: [
+        { id: 'a'.repeat(64), provider: 'TMDb', language: null, eligible: true, preview: '/image.jpg' }
+      ] })
+      return true
+    }
+    if (url.pathname === '/episode/2/banner/select') {
+      choices.push(route.request().postDataJSON())
+      await reply(route, ['success'])
+      return true
+    }
+  }, 'hide', ['libraries.manage'])
+  const menu = page.getByRole('button', { name: 'More episode actions' })
+  await menu.click()
+  await expect(page.getByRole('button', { name: 'Manage artwork' })).toHaveCount(0)
+  await menu.click()
+  await page.getByRole('button', { name: /Reveal episode details/ }).click()
+  await menu.click()
+  await page.getByRole('button', { name: 'Manage artwork' }).click()
+  await page.getByRole('button', { name: 'Use automatic selection' }).click()
+  await page.getByRole('button', { name: 'Apply banner' }).click()
+  await expect.poll(() => choices).toEqual([{ id: 'automatic' }])
 })

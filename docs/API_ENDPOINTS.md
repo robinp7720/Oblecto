@@ -18,6 +18,16 @@ Contracts: [authentication](API.md#authentication), [account](API.md#account-v1)
 | `PUT /api/v1/me/avatar` | User | One multipart image | Updated account |
 | `DELETE /api/v1/me/avatar` | User | None | Updated account |
 
+## Artwork management
+
+For each movie or series poster or fanart path and the episode banner path listed below, replace `{image}` with the full path, e.g. `/series/7/fanart`. See [artwork management](API.md#artwork-management) and [artwork.ts](../src/submodules/REST/routes/artwork.ts).
+
+| Endpoint | Access | Input | Success response |
+| --- | --- | --- | --- |
+| `GET {image}/candidates` | `libraries.manage` | None | `{ current, policy, candidates, failed }` |
+| `POST {image}/select` | `libraries.manage` | `{ id }` with candidate ID or `automatic` | `["success"]` |
+| `DELETE {image}` | `libraries.manage` | None | `["success"]` |
+
 ## Movies
 
 Contract: [movies](API.md#movies). Source: [movies.ts](../src/submodules/REST/routes/movies.ts). `:id` is a movie ID except `/movies/set/:id`, where it is a set ID.
@@ -61,7 +71,8 @@ Contract: [series](API.md#tv-shows-series). Source: [tvshows.ts](../src/submodul
 | `PUT /series/:id/episodes/:episodeId/earlier/watched` | User | `{ watched: true }`, only true | `{ watched: true, episodes: [{ id, track }] }`; excludes anchor |
 | `GET /series/:id/poster` | Public | `size`, default `medium` | JPEG image |
 | `PUT /series/:id/poster` | `libraries.manage` | One portrait multipart image | `["success"]` |
-| `GET /series/:id/fanart` | Public | `size`, default `large` | JPEG image; no corresponding native PUT |
+| `GET /series/:id/fanart` | Public | `size`, default `large` | JPEG image |
+| `PUT /series/:id/fanart` | `libraries.manage` | One landscape multipart image | `["success"]` |
 | `GET /series/sets` | User | None | Visible `SeriesSet[]` |
 | `GET /series/set/:id` | User | `count=20,page=0`; outer set pagination | `SeriesSet[]` with `Series` members; hidden/absent: `[]` |
 | `GET /series/:id/sets` | User | None | Visible `SeriesSet[]`, including member `Series` |

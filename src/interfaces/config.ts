@@ -75,6 +75,8 @@ export interface IConfig {
         'doHash': boolean
     },
     'artwork': {
+        'languages': string[],
+        'allowOtherLanguages': boolean,
         'fanart': {
             'small': number,
             'medium': number,

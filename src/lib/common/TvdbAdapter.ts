@@ -1,7 +1,7 @@
 import TVDB from 'node-tvdb';
 import type { TvdbClient, TvdbEpisode, TvdbSeries } from './tvdbTypes.js';
 
-export type RawTvdbClient = { [K in keyof TvdbClient]: (...args: Parameters<TvdbClient[K]>) => Promise<unknown> };
+export type RawTvdbClient = { [K in keyof TvdbClient]: (...args: Parameters<TvdbClient[K]>) => Promise<unknown> } & { getLanguages?: () => Promise<unknown> };
 
 function record(value: unknown): Record<string, unknown> {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid TVDB response');
@@ -33,15 +33,35 @@ function list<T>(value: unknown, parse: (item: unknown) => T): T[] {
 /** The untyped SDK and untrusted response shapes stop at this adapter. */
 export class TvdbAdapter implements TvdbClient {
     constructor(private readonly client: RawTvdbClient) {}
+
+    private languageCodes?: Promise<Map<number, string>>;
+
+    private async languages(): Promise<Map<number, string>> {
+        if (!this.client.getLanguages) return new Map();
+        this.languageCodes ??= this.client.getLanguages().then(value => {
+            const codes = new Map<number, string>();
+            for (const language of list(value, record)) {
+                if (typeof language.abbreviation === 'string') codes.set(Number(language.id), language.abbreviation);
+            }
+            return codes;
+        }).catch((error: unknown) => {
+            this.languageCodes = undefined;
+            throw error;
+        });
+        return this.languageCodes;
+    }
+
     async getSeriesByName(name: string): Promise<TvdbSeries[]> { return list(await this.client.getSeriesByName(name), series); }
     async getSeriesById(id: number): Promise<TvdbSeries> { return series(await this.client.getSeriesById(id)); }
     async getEpisodesBySeriesId(id: number): Promise<TvdbEpisode[]> { return list(await this.client.getEpisodesBySeriesId(id), episode); }
     async getEpisodeById(id: number): Promise<TvdbEpisode> { return episode(await this.client.getEpisodeById(id)); }
-    async getSeriesPosters(id: number): Promise<Array<{ fileName: string }>> {
-        return list(await this.client.getSeriesPosters(id), value => {
-            const raw = record(value);
+    async getSeriesPosters(id: number, options?: { lang: string }): Promise<Array<{ fileName: string; language?: string }>> {
+        const images = list(await this.client.getSeriesPosters(id, options), record);
+        const codes = images.some(image => Number(image.languageId) > 0) ? await this.languages() : new Map<number, string>();
+        return images.map(raw => {
             if (typeof raw.fileName !== 'string') throw new Error('Invalid TVDB image response');
-            return { fileName: raw.fileName };
+            const language = raw.language ?? raw.languageCode ?? raw.lang ?? codes.get(Number(raw.languageId));
+            return { fileName: raw.fileName, ...(typeof language === 'string' ? { language } : {}) };
         });
     }
 }

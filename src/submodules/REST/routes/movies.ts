@@ -16,9 +16,6 @@ import { OblectoRequest } from '../index.js';
 import { parseBrowseParams } from './helpers/browse.js';
 import { browseResponse } from './helpers/browseResponse.js';
 import { InvalidBrowseQueryError } from '../../../lib/library/types.js';
-import { saveArtwork } from '../../../lib/artwork/ArtworkUpload.js';
-import { firstUpload } from '../../../lib/users/avatars.js';
-import upload from '../middleware/upload.js';
 import { containsText } from '../../../lib/common/textSearch.js';
 import { creditsFor } from '../../../lib/library/credits.js';
 import { setPlayed, WATCHED_PROGRESS } from '../../../lib/playback/progress.js';
@@ -115,52 +112,6 @@ export default (server: Express, oblecto: Oblecto) => {
         });
 
         res.send(results);
-    });
-
-    // Public on purpose: the web UI and Jellyfin apps load artwork with plain <img> requests, which
-    // cannot carry a token. Artwork reveals titles in the library, nothing about users. See SECURITY.md.
-    server.get('/movie/:id/poster', async function (req: OblectoRequest, res: Response) {
-        const movie = await Movie.findByPk(req.params.id);
-
-        if (!movie) return res.status(404).send({ message: 'Movie not found' });
-
-        const path = oblecto.artworkUtils.moviePosterPath(movie, (req.combined_params?.size as string) || 'medium');
-
-        res.sendFile(path);
-    });
-
-    server.put('/movie/:id/poster', authMiddleWare.requiresPermission('libraries.manage'), upload, async function (req: OblectoRequest, res: Response) {
-        const movie = await Movie.findByPk(req.params.id, { include: [File] });
-
-        if (!movie) {
-            return res.status(404).send({ message: 'Movie does not exist' });
-        }
-
-        await saveArtwork(oblecto, firstUpload(req.files), 'poster', size => oblecto.artworkUtils.moviePosterPath(movie, size));
-
-        res.send(['success']);
-    });
-
-    server.get('/movie/:id/fanart', async function (req: OblectoRequest, res: Response) {
-        const movie = await Movie.findByPk(req.params.id);
-
-        if (!movie) return res.status(404).send({ message: 'Movie not found' });
-
-        const path = oblecto.artworkUtils.movieFanartPath(movie, (req.combined_params?.size as string) || 'large');
-
-        res.sendFile(path);
-    });
-
-    server.put('/movie/:id/fanart', authMiddleWare.requiresPermission('libraries.manage'), upload, async function (req: OblectoRequest, res: Response) {
-        const movie = await Movie.findByPk(req.params.id, { include: [File] });
-
-        if (!movie) {
-            return res.status(404).send({ message: 'Movie does not exist' });
-        }
-
-        await saveArtwork(oblecto, firstUpload(req.files), 'fanart', size => oblecto.artworkUtils.movieFanartPath(movie, size));
-
-        res.send(['success']);
     });
 
     server.get('/movie/:id/related', authMiddleWare.requiresAuth, async function (req: OblectoRequest, res: Response) {
