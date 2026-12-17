@@ -90,17 +90,24 @@ test.describe('@desktop login', () => {
     expect(logins).toEqual([{ username: 'hidden', password: 'secret' }])
   })
 
-  test('shows only the form away from the local network', async ({ page }) => {
-    await boot(page, { local: false, profilePicker: false, users: [] })
-    await expect(page.getByLabel('Username')).toBeVisible()
-    await expect(page.locator('.profile-tile')).toHaveCount(0)
-    await expect(page.getByRole('button', { name: 'Back to profiles' })).toHaveCount(0)
-  })
-
   test('falls back to the form when the server has no login options', async ({ page }) => {
     await boot(page, 404)
     await expect(page.getByLabel('Username')).toBeVisible()
   })
+})
+
+test('@desktop @phone external login centres the logo above the form', async ({ page }) => {
+  await boot(page, { local: false, profilePicker: false, users: [] })
+  const username = page.getByLabel('Username')
+  await expect(username).toBeVisible()
+  await expect(page.locator('.profile-tile')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Back to profiles' })).toHaveCount(0)
+  await expect(page.locator('.login-panel h1, .login-panel > p')).toHaveCount(0)
+
+  const logo = await page.locator('.brand-logo').boundingBox()
+  const field = await username.boundingBox()
+  expect(logo.y + logo.height).toBeLessThan(field.y)
+  expect(Math.abs(logo.x + logo.width / 2 - (field.x + field.width / 2))).toBeLessThan(2)
 })
 
 test.describe('@phone login', () => {

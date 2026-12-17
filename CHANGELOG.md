@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Sign-in
+
+- The web sign-in page now centers the Oblecto logo above the username and password form and removes the introductory heading and text.
+
 ### Artwork
 
 - Set shared language preferences in Settings → Artwork. Automatic selection checks preferred languages across providers, then untagged images. Other languages are opt-in.
