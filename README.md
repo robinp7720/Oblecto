@@ -91,6 +91,8 @@ Oblecto reads `OBLECTO_CONFIG_PATH`, or `/etc/oblecto/config.json`. Anything the
 | `database` | `sqlite` with `storage` for the file, or `mariadb`/`mysql` with `host`, `username`, `password` and `database` |
 | `database.migrateOnStart` | Update the database schema when Oblecto starts (on) |
 | `movies.directories`, `tvshows.directories` | Library folders |
+| `movies.movieIdentifiers`, `movies.movieUpdaters` | Ordered lists supporting `tmdb` |
+| `tvshows.seriesIdentifiers`, `tvshows.episodeIdentifiers`, `tvshows.seriesUpdaters`, `tvshows.episodeUpdaters` | Ordered lists supporting `tmdb` and `tvdb`. Settings and startup checks reject unsupported provider names. |
 | `themoviedb.key`, `tvdb.key`, `fanart.tv.key` | Metadata and artwork API keys (the project's, unless you set your own) |
 | `authentication.secret` | Signs sign-ins; `oblecto init` generates it |
 | `authentication.tokenLifetimeDays` | How long a web sign-in lasts (30) |
@@ -110,6 +112,8 @@ Oblecto reads `OBLECTO_CONFIG_PATH`, or `/etc/oblecto/config.json`. Anything the
 | `assets`, `artwork` | Where artwork, avatars and seek thumbnails (`assets.trickplayLocation`) are stored, and the sizes artwork is scaled to |
 | `federation`, `seedboxes` | Federation with other Oblecto servers ([docs/FEDERATION.md](docs/FEDERATION.md)) and seedbox imports |
 | `web.enabled` | Serve the web app (on) |
+
+Scans skip seedbox files already queued or downloading and avoid concurrent writes to the same destination. Failed transfers can be retried on the next scan.
 
 If a seedbox import is missing, open **Settings → Seedboxes** and refresh **Import Status**. It shows the last 20 failures since server startup, including which seedbox and operation failed. To check the configured username and password, edit the seedbox and choose **Test connection**. Saving an enabled seedbox also checks the login and keeps the dialog open if it fails. Restart Oblecto after saving to apply the new credentials to imports.
 

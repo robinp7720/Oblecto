@@ -95,6 +95,12 @@ Upgrading from 1.0? The database updates itself at start (migrations 0006 to 001
 
 ### Fixed
 
+- **Retry** now starts the requested file after a failed first playback attempt or source change and keeps the requested position.
+- File indexing and retries use one FFprobe result for metadata and streams. A partial failure stays visible in Problem files.
+- Overlapping seedbox scans skip queued and active transfers. Failed transfers become eligible again.
+- TVDB episode matching refreshes a cached list when an episode is missing. Listings expire after 15 minutes and the cache holds up to 128 series.
+- Settings and startup checks reject unknown movie, series and episode providers before loading the indexers or updaters.
+
 - The player's next-episode action and autoplay now follow numeric season and episode order, fixing jumps from episode 1 to 10, skipped episodes after 9, and incorrect season transitions.
 - Moving the mouse over the player reveals the progress bar and controls, and keeps them visible until the cursor is idle.
 

@@ -729,6 +729,7 @@ Manage media libraries and sources. Mutations follow the same persistence guaran
   - **Response:** Array of directory objects (e.g., `[{ "path": "/path/to/media" }]`).
 - **Update Library Config:** `PATCH /api/v1/libraries/:type`
   - **Body:** Nonempty partial library configuration, such as `{ "directories": [{ "path": "/media/Movies" }] }`. Returns the updated library section.
+  - Movie identifiers and updaters accept `tmdb`. Series and episode identifiers and updaters accept `tmdb` and `tvdb`. Lists preserve order and may be empty. An unknown provider returns HTTP 400 with a field error such as `fields["movies.movieIdentifiers"]`. The server validates the same lists at startup.
 - **Add Source Path:** `POST /api/v1/libraries/:type/paths`
   - **Body:** `{ "path": "/path/to/media" }`
 - **Remove Source Path:** `DELETE /api/v1/libraries/:type/paths`
@@ -899,7 +900,7 @@ Files that failed indexing. `problemStage` says where they failed: `identify` (n
 - **Response:** List of files, newest first, with `id`, `path`, `name`, `directory`, `error`, `problemStage`, `problemIgnored`, `updatedAt`, and the linked `Movies` / `Episodes` (with `Series`).
 
 ### Retry Problematic File
-Queues the job for the stage that failed: stream analysis for `probe`, identification for `identify`. The file stays problematic until that job succeeds; a failed retry updates `error`. Progress arrives as `indexer` `problem` events (see [REALTIME_API.md](REALTIME_API.md)).
+Retries run the failed stage. A `probe` retry queues one `updateFileFFProbe` job that reads metadata and streams together. The problem clears after both are saved. An `identify` retry repeats identification. A failed retry updates `error`. Progress arrives as `indexer` `problem` events (see [REALTIME_API.md](REALTIME_API.md)).
 
 - **URL:** `/files/:id/retry`
 - **Method:** `POST`

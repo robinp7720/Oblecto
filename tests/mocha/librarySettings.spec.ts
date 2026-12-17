@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import { Sequelize } from 'sequelize';
 import config, { ConfigManager } from '../../src/config.js';
+import { startupProblems } from '../../src/lib/settings/startupChecks.js';
 import { ConfigWriter } from '../../src/lib/settings/ConfigWriter.js';
 import { issueAccessToken } from '../../src/lib/auth/tokens.js';
 import type Oblecto from '../../src/lib/oblecto/index.js';
@@ -71,6 +72,29 @@ describe('Library settings HTTP contract', () => {
         assert.equal((await request('PATCH', '/movies', { movieIdentifiers: 'tmdb' })).status, 400);
         for (const path of [true, ['media'], '', '\u0000']) assert.equal((await request('POST', '/movies/paths', { path })).status, 400);
         assert.equal(writes.length, 0);
+    });
+
+    it('rejects unknown providers before saving or constructing services', async () => {
+        for (const [section, fields] of [
+            ['movies', ['movieIdentifiers', 'movieUpdaters']],
+            ['tvshows', ['seriesIdentifiers', 'episodeIdentifiers', 'seriesUpdaters', 'episodeUpdaters']]
+        ] as const) {
+            for (const field of fields) {
+                for (const name of ['tmbd', 'constructor', ...(section === 'movies' ? ['tvdb'] : [])]) {
+                    const patch = { [field]: ['tmdb', name] };
+                    const response = await request('PATCH', '/' + section, patch);
+                    assert.equal(response.status, 400);
+                    const body = await response.json() as { fields: Record<string, string> };
+                    assert.match(body.fields[section + '.' + field], /tmdb/);
+                    const invalid = { ...current, [section]: { ...current[section], ...patch } };
+                    assert.ok(startupProblems(invalid, null).some(issue => issue.startsWith(section + '.' + field)));
+                }
+            }
+        }
+        assert.equal(writes.length, 0);
+        const valid = { episodeIdentifiers: ['tvdb', 'tmdb'], seriesUpdaters: ['tmdb', 'tvdb'] };
+        assert.equal((await request('PATCH', '/tvshows', valid)).status, 200);
+        assert.deepEqual(current.tvshows.episodeIdentifiers, valid.episodeIdentifiers);
     });
 
     it('persists validated patches and directory changes, rejecting duplicates and absent paths', async () => {

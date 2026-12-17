@@ -1,5 +1,5 @@
+import { libraryProviders } from '../../common/libraryProviders.js';
 import AggregateUpdateRetriever from '../../common/AggregateUpdateRetriever.js';
-import TmdbMovieRetriever from './informationRetrievers/TmdbMovieRetriever.js';
 import logger from '../../../submodules/logger/index.js';
 import { Movie } from '../../../models/movie.js';
 import { MovieSet } from '../../../models/movieSet.js';
@@ -35,7 +35,7 @@ export default class MovieUpdater {
 
         this.aggregateMovieUpdateRetriever = new AggregateUpdateRetriever();
 
-        const movieUpdateRetrievers: Record<string, UpdaterConstructor> = { 'tmdb': TmdbMovieRetriever };
+        const movieUpdateRetrievers: Record<string, UpdaterConstructor> = libraryProviders.movieUpdaters;
 
         this.availableUpdaters = Object.keys(movieUpdateRetrievers);
 

@@ -146,10 +146,9 @@ export async function retryProblem(oblecto: ProblemOblecto, file: File): Promise
     }
 
     if (await stageOf(file) === 'probe') {
-        oblecto.queue.queueJob('indexFileStreams', file);
         oblecto.queue.queueJob('updateFileFFProbe', file);
 
-        return { status: 'queued', jobs: ['indexFileStreams', 'updateFileFFProbe'] };
+        return { status: 'queued', jobs: ['updateFileFFProbe'] };
     }
 
     const inMovies = (oblecto.config.movies.directories ?? []).some(dir => isInDirectory(dir.path, filePath));

@@ -1,5 +1,5 @@
+import { libraryProviders } from '../../common/libraryProviders.js';
 import AggregateIdentifier from '../../common/AggregateIdentifier.js';
-import TmdbMovieIdentifier from './identifiers/TmdbMovieidentifier.js';
 import { Movie } from '../../../models/movie.js';
 import { File } from '../../../models/file.js';
 import { clearProblem, markProblematic } from '../files/problems.js';
@@ -36,7 +36,7 @@ export default class MovieIndexer {
 
         this.movieIdentifier = new AggregateIdentifier();
 
-        const movieIdentifiers: Record<string, MovieIdentifierConstructor> = { 'tmdb': TmdbMovieIdentifier };
+        const movieIdentifiers: Record<string, MovieIdentifierConstructor> = libraryProviders.movieIdentifiers;
 
         this.availableIdentifiers = Object.keys(movieIdentifiers);
 

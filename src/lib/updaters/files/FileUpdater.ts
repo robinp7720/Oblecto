@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import { promises as fs, createReadStream } from 'fs';
-import type { FfprobeData } from 'fluent-ffmpeg';
+import { indexVideoFileStreams } from '../../indexers/files/FileIndexer.js';
 
 import ffprobe from '../../../submodules/ffprobe.js';
 import VideoAnalysisError from '../../errors/VideoAnalysisError.js';
@@ -15,10 +15,7 @@ type ServiceDependencies = Dependencies<'queue' | 'realTimeController', 'files'>
 export default class FileUpdater {
     public oblecto: ServiceDependencies;
 
-    /**
-     * @param oblecto - Required services and configuration
-     */
-    constructor(oblecto: ServiceDependencies) {
+    constructor(oblecto: ServiceDependencies, private readonly probe = ffprobe) {
         this.oblecto = oblecto;
 
         this.oblecto.queue.registerJob('updateFile', async (file: File) => {
@@ -98,14 +95,8 @@ export default class FileUpdater {
             this.oblecto.queue.queueJob('updateFileExtension', file);
         }
 
-        if (!file.duration || file.duration === 0) {
+        if (file.duration === null || !(file.duration > 0) || await file.countStreams() === 0) {
             this.oblecto.queue.queueJob('updateFileFFProbe', file);
-        }
-
-        const streamCount = await file.countStreams();
-
-        if (streamCount === 0) {
-            this.oblecto.queue.queueJob('indexFileStreams', file);
         }
     }
 
@@ -160,40 +151,30 @@ export default class FileUpdater {
         await file.update({ extension });
     }
 
-    /**
-     * @param file - Update the streams index
-     */
+    /** One probe owns the problem flag until both metadata and stream writes succeed. */
     async updateFileFFProbe(file: File): Promise<void> {
-        let metadata: FfprobeData;
-
         try {
-            metadata = await ffprobe(file.path as string);
-        } catch (e) {
-            const error = e as Error;
-            const lines = (error.message ?? '').split('\n');
-            const lastLine = lines[lines.length - 1];
+            const metadata = await this.probe(file.path as string);
+            const duration = metadata.format?.duration;
+            if (duration === undefined || !Number.isFinite(duration) || duration <= 0)
+                throw new VideoAnalysisError('Could not extract duration');
 
-            await markProblematic(this.oblecto, file, 'probe', lastLine || 'Unknown error');
+            if (!metadata.streams.length) throw new VideoAnalysisError('No media streams found');
 
-            throw new VideoAnalysisError(`Failed to ffprobe ${file.path}: ${lastLine}`);
+            const primaryVideoStream = await FileUpdater.getPrimaryVideoStream(metadata);
+            const primaryAudioStream = await FileUpdater.getPrimaryAudioStream(metadata);
+            await indexVideoFileStreams(file, metadata);
+            await file.update({
+                duration,
+                container: metadata.format.format_name,
+                videoCodec: primaryVideoStream?.codec_name,
+                audioCodec: primaryAudioStream?.codec_name
+            });
+        } catch (error) {
+            const message = error instanceof Error ? error.message.trim().split('\n').at(-1) ?? '' : String(error);
+            await markProblematic(this.oblecto, file, 'probe', message || 'Unknown error');
+            throw new VideoAnalysisError(`Failed to probe ${file.path}: ${message}`);
         }
-
-        const primaryVideoStream = await FileUpdater.getPrimaryVideoStream(metadata);
-        const primaryAudioStream = await FileUpdater.getPrimaryAudioStream(metadata);
-
-        const duration = metadata.format?.duration ?? NaN;
-
-        if (isNaN(duration)) {
-            throw new VideoAnalysisError(`Could not extract duration from ${file.path}`);
-        }
-
-        await file.update({
-            duration,
-            container: metadata.format?.format_name,
-            videoCodec: primaryVideoStream?.codec_name,
-            audioCodec: primaryAudioStream?.codec_name
-        });
-
         await clearProblem(this.oblecto, file, 'probe');
     }
 }

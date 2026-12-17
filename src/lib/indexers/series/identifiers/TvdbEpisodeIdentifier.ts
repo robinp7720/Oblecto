@@ -8,29 +8,29 @@ import type { TvdbEpisode } from '../../../common/tvdbTypes.js';
 
 type ServiceDependencies = Dependencies<'tvdb', never>;
 
+const CACHE_LIFETIME = 15 * 60 * 1000;
+const MAX_SERIES = 128;
+
 export default class TvdbEpisodeIdentifier extends EpisodeIdentifier<ServiceDependencies> {
-    public episodeCache: Record<number, TvdbEpisode[]>;
+    private readonly cache = new Map<number, { episodes: TvdbEpisode[]; expiresAt: number }>();
+    private readonly loading = new Map<number, Promise<TvdbEpisode[]>>();
 
-    constructor(oblecto: ServiceDependencies) {
+    constructor(oblecto: ServiceDependencies, private readonly now = Date.now) {
         super(oblecto);
-
-        this.episodeCache = {};
     }
 
-    /**
-     * Get all episodes from TVDB from a given TVDB series id
-     * @param tvdbId - TVDBID for the series to get episodes for
-     * @returns - Object containing all episodes of a series
-     */
-    async getEpisodes(tvdbId: number): Promise<TvdbEpisode[]> {
-        // TODO: Caching should be moved somewhere else or at least improved. This implementation is terrible
-        if (this.episodeCache[tvdbId]) {
-            return this.episodeCache[tvdbId];
-        }
+    private refresh(tvdbId: number): Promise<TvdbEpisode[]> {
+        const pending = this.loading.get(tvdbId);
+        if (pending) return pending;
 
-        this.episodeCache[tvdbId] = await promiseTimeout<TvdbEpisode[]>(this.oblecto.tvdb.getEpisodesBySeriesId(tvdbId));
-
-        return this.episodeCache[tvdbId];
+        const request = promiseTimeout(this.oblecto.tvdb.getEpisodesBySeriesId(tvdbId)).then(episodes => {
+            this.cache.delete(tvdbId);
+            if (this.cache.size >= MAX_SERIES) this.cache.delete(this.cache.keys().next().value!);
+            this.cache.set(tvdbId, { episodes, expiresAt: this.now() + CACHE_LIFETIME });
+            return episodes;
+        }).finally(() => this.loading.delete(tvdbId));
+        this.loading.set(tvdbId, request);
+        return request;
     }
 
     /**
@@ -41,18 +41,19 @@ export default class TvdbEpisodeIdentifier extends EpisodeIdentifier<ServiceDepe
      */
     async retrieveEpisode(series: SeriesIdentification, guessitIdentification: EpisodeGuessitIdentification): Promise<TvdbEpisode> {
         if (!series.tvdbid) throw new IdentificationError('tvdbid was not supplied');
-        const tvdbEpisodes = await this.getEpisodes(series.tvdbid);
         const { episode_name: name, season, episode: number } = guessitIdentification;
+        const matches = (episode: TvdbEpisode): boolean =>
+            (typeof name === 'string' && !!name.trim() && episode.episodeName === name)
+            || (season !== undefined && number !== undefined && episode.airedSeason === season && episode.airedEpisodeNumber === number);
 
-        for (const episode of tvdbEpisodes) {
-            if (typeof name === 'string' && name.trim() && episode.episodeName === name) return episode;
-
-            if (season === undefined || number === undefined) continue;
-            if (episode.airedSeason !== season) continue;
-            if (episode.airedEpisodeNumber !== number) continue;
-
-            return episode;
+        // A newly aired episode can be missing even from a recent listing.
+        const cached = this.cache.get(series.tvdbid);
+        if (cached && cached.expiresAt > this.now()) {
+            const match = cached.episodes.find(matches);
+            if (match) return match;
         }
+        const match = (await this.refresh(series.tvdbid)).find(matches);
+        if (match) return match;
 
         throw new IdentificationError(
             `No matching episode found for series "${series.seriesName || series.tvdbid}". ` +

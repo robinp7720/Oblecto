@@ -1,3 +1,5 @@
+import { Stream, streamColumns } from '../../src/models/stream.js';
+import type { FfprobeData } from 'fluent-ffmpeg';
 import { Sequelize } from 'sequelize';
 import nodeSqlite from '../../src/submodules/nodeSqlite.js';
 import Queue from '../../src/lib/queue/index.js';
@@ -13,9 +15,12 @@ describe('FileUpdater', function () {
         override queueJob(...[name, data]: Parameters<Queue['queueJob']>): void { this.queued.push({ name, data }); }
     }
     let database: Sequelize;
-    before(() => {
+    before(async () => {
         database = new Sequelize({ dialect: 'sqlite', dialectModule: nodeSqlite, storage: ':memory:', logging: false });
         File.init(fileColumns, { sequelize: database, modelName: 'File' });
+        Stream.init(streamColumns, { sequelize: database, modelName: 'Stream' });
+        if (!File.associations.Streams) File.hasMany(Stream);
+        await database.sync({ force: true });
     });
     after(async () => { await database.close(); });
 
@@ -26,12 +31,42 @@ describe('FileUpdater', function () {
             const file = File.build({ id: 1, path: '/fixture.mkv', duration: 100, size: 1000, extension: 'mkv', hash: 'hash' });
             file.countStreams = () => Promise.resolve(streamCount);
             await updater.updateFile(file);
-            const indexed = queue.queued.find(job => job.name === 'indexFileStreams');
+            const indexed = queue.queued.find(job => job.name === 'updateFileFFProbe');
             if (streamCount === 0) { assert.ok(indexed); assert.equal(indexed.data, file); }
             else assert.equal(indexed, undefined);
             await queue.close();
         });
     }
+
+    it('schedules one probe for a new file and only clears a failure after both writes succeed', async () => {
+        const queue = new RecordingQueue(1);
+        let calls = 0;
+        const updater = new FileUpdater({ queue, config: { files: { doHash: false } } }, async () => {
+            calls++;
+            if (calls === 1) throw new Error('Invalid data');
+            return {
+                format: { duration: calls === 2 ? NaN : 90, format_name: 'mp4' },
+                streams: calls === 3 ? [] : [{ codec_type: 'video', codec_name: 'h264', index: 0 }]
+            } as FfprobeData;
+        });
+        const file = await File.create({ path: '/new.mp4', extension: 'mp4', size: 1000 });
+        await updater.updateFile(file);
+        assert.deepEqual(queue.queued.map(job => job.name), ['updateFileFFProbe']);
+        await assert.rejects(updater.updateFileFFProbe(file), /Invalid data/);
+        await assert.rejects(updater.updateFileFFProbe(file), /extract duration/);
+        await assert.rejects(updater.updateFileFFProbe(file), /No media streams/);
+        await file.reload();
+        assert.equal(file.problematic, true);
+        assert.equal(file.problemStage, 'probe');
+        await updater.updateFileFFProbe(file);
+        await file.reload();
+        assert.equal(calls, 4);
+        assert.equal(file.problematic, false);
+        assert.equal(file.duration, 90);
+        assert.equal(file.videoCodec, 'h264');
+        assert.equal(await file.countStreams(), 1);
+        await queue.close();
+    });
 
     it('compares FFprobe numeric-string durations numerically for both stream types', async () => {
         for (const codec_type of ['video', 'audio']) {

@@ -1,11 +1,8 @@
+import { libraryProviders } from '../../common/libraryProviders.js';
 import { Op, WhereOptions, CreationAttributes } from 'sequelize';
 import path from 'path';
 
 import AggregateIdentifier from '../../common/AggregateIdentifier.js';
-import TmdbSeriesIdentifier from './identifiers/TmdbSeriesIdentifier.js';
-import TmdbEpisodeIdentifier from './identifiers/TmdbEpisodeIdentifier.js';
-import TvdbSeriesIdentifier from './identifiers/TvdbSeriesIdentifier.js';
-import TvdbEpisodeIdentifier from './identifiers/TvdbEpisodeIdentifier.js';
 
 import { Series } from '../../../models/series.js';
 import { Episode } from '../../../models/episode.js';
@@ -71,15 +68,9 @@ export default class SeriesIndexer {
         this.seriesIdentifier = new AggregateIdentifier();
         this.episodeIdentifer = new AggregateIdentifier();
 
-        const seriesIdentifiers: Record<string, SeriesIdentifierConstructor> = {
-            'tmdb': TmdbSeriesIdentifier,
-            'tvdb': TvdbSeriesIdentifier,
-        };
+        const seriesIdentifiers: Record<string, SeriesIdentifierConstructor> = libraryProviders.seriesIdentifiers;
 
-        const episodeIdentifiers: Record<string, EpisodeIdentifierConstructor> = {
-            'tmdb': TmdbEpisodeIdentifier,
-            'tvdb': TvdbEpisodeIdentifier
-        };
+        const episodeIdentifiers: Record<string, EpisodeIdentifierConstructor> = libraryProviders.episodeIdentifiers;
 
         this.availableSeriesIdentifiers = Object.keys(seriesIdentifiers);
         this.availableEpisodeIdentifiers = Object.keys(episodeIdentifiers);

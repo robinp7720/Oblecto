@@ -1,3 +1,4 @@
+import { libraryProviders } from '../common/libraryProviders.js';
 import { artworkLanguage } from '../artwork/languages.js';
 import { validateFederation } from '../federation/validation.js';
 import { parseSubnet } from '../network/localNetwork.js';
@@ -87,7 +88,12 @@ export function validateSettings(updates: unknown, current?: Record<string, unkn
             if (section === 'logging' && field === 'file' && typeof entry !== 'boolean') errors[key] = 'Expected an on/off value.';
             if (section === 'logging' && field === 'directory' && (typeof entry !== 'string' || entry.includes('\0'))) errors[key] = 'Enter a directory path, or leave it empty.';
             if (section === 'federation' && ['dataPort', 'mediaPort'].includes(field) && (!Number.isInteger(entry) || Number(entry) < 1 || Number(entry) > 65535)) errors[key] = 'Enter a port from 1 to 65535.';
-            if ((field.endsWith('Identifiers') || field.endsWith('Updaters') || (section === 'fileExtensions' && field === 'video')) && (!Array.isArray(entry) || entry.some(item => typeof item !== 'string' || !item.trim()))) errors[key] = 'Choose a list of non-empty values.';
+            if ((section === 'movies' || section === 'tvshows') && Object.hasOwn(libraryProviders, field)) {
+                const providers = libraryProviders[field as keyof typeof libraryProviders];
+                if (!Array.isArray(entry) || entry.some(name => typeof name !== 'string' || !Object.hasOwn(providers, name)))
+                    errors[key] = `Use only these providers (${Object.keys(providers).join(', ')}).`;
+            }
+            if (section === 'fileExtensions' && field === 'video' && (!Array.isArray(entry) || entry.some(item => typeof item !== 'string' || !item.trim()))) errors[key] = 'Choose a list of non-empty values.';
         }
     }
     return errors;

@@ -3,7 +3,7 @@ import { loginRejected, rejectedLoginMessage } from './connectionTest.js';
 import logger from '../../submodules/logger/index.js';
 import { File } from '../../models/file.js';
 import Queue from '../queue/index.js';
-import type { ImportJobs } from '../queue/jobs.js';
+import type { ImportJob, ImportJobs } from '../queue/jobs.js';
 import { basename, parse, dirname } from 'path';
 import path from 'path';
 import { mkdir, rename } from 'fs/promises';
@@ -21,6 +21,8 @@ export default class SeedboxController {
     private polling?: Promise<void>;
     private closing?: Promise<void>;
     private stopping = false;
+    private readonly importing = new Set<string>();
+    private readonly destinations = new Set<string>();
 
     /**
      *
@@ -33,8 +35,30 @@ export default class SeedboxController {
 
         this.importQueue = new Queue<ImportJobs>(oblecto.config.seedboxImport.concurrency);
 
-        this.importQueue.registerJob('importMovie', async (job: { seedbox: Seedbox; origin: string; destination: string }) => await this.importMovie(job.seedbox, job.origin, job.destination));
-        this.importQueue.registerJob('importEpisode', async (job: { seedbox: Seedbox; origin: string; destination: string }) => await this.importEpisode(job.seedbox, job.origin, job.destination));
+        this.importQueue.registerJob('importMovie', job => this.runImport('importMovie', job));
+        this.importQueue.registerJob('importEpisode', job => this.runImport('importEpisode', job));
+    }
+
+    private sourceKey(seedbox: Seedbox, origin: string): string {
+        return JSON.stringify([seedbox.name, origin]);
+    }
+
+    private enqueueImport(kind: keyof ImportJobs, job: ImportJob): void {
+        // Discovery can overlap a manual scan. Check again after all asynchronous lookups.
+        const key = this.sourceKey(job.seedbox, job.origin);
+        if (this.importing.has(key) || this.destinations.has(job.destination)) return;
+        this.importQueue.pushJob(kind, job);
+        this.importing.add(key);
+        this.destinations.add(job.destination);
+    }
+
+    private async runImport(kind: keyof ImportJobs, job: ImportJob): Promise<void> {
+        try {
+            await this[kind](job.seedbox, job.origin, job.destination);
+        } finally {
+            this.importing.delete(this.sourceKey(job.seedbox, job.origin));
+            this.destinations.delete(job.destination);
+        }
     }
 
     loadAllSeedboxes(): Promise<void> {
@@ -194,28 +218,10 @@ export default class SeedboxController {
         this.oblecto.seriesCollector.collectFile(destination);
     }
 
-    alreadyImportingFile(filePath: string): boolean {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-member-access
-        const tasks = (this.importQueue as any).queue._tasks as Array<{ attr: { origin: string } }>;
-
-        for (const task of tasks) {
-            if (task.attr.origin === filePath) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
     async fileAlreadyImported(filePath: string): Promise<boolean> {
         const file = await File.findOne({ where: { name: parse(filePath).name } });
 
         return file !== null;
-    }
-
-    /** Whether a file on the seedbox still needs importing. Matching by file name catches re-downloads under the same name. */
-    async shouldImport(filePath: string): Promise<boolean> {
-        return !await this.fileAlreadyImported(filePath);
     }
 
     private findVideos(seedbox: Seedbox, directory: string): Promise<string[]> {
@@ -232,8 +238,7 @@ export default class SeedboxController {
             // We don't want to import these
             if (file.toLowerCase().includes('sample')) continue;
 
-            if (this.alreadyImportingFile(file)) continue;
-            if (await this.fileAlreadyImported(file)) continue;
+            if (this.importing.has(this.sourceKey(seedbox, file)) || await this.fileAlreadyImported(file)) continue;
 
             let movie_match: Awaited<ReturnType<Oblecto['movieIndexer']['matchFile']>> | null = null;
 
@@ -245,11 +250,6 @@ export default class SeedboxController {
             }
 
             if (!movie_match) continue;
-
-            if (!await this.shouldImport(file)) {
-                logger.info( `Not importing ${movie_match.movieName}`);
-                continue;
-            }
 
             logger.info( `Found new movie on ${seedbox.name}: ${basename(file)}`);
 
@@ -270,9 +270,7 @@ export default class SeedboxController {
                 basename(file)
             );
 
-            // Download the file to the first movie directory path
-            // TODO: Add config for where imported files should be stored
-            this.importQueue.pushJob('importMovie', {
+            this.enqueueImport('importMovie', {
                 seedbox,
                 origin: file,
                 destination
@@ -292,7 +290,7 @@ export default class SeedboxController {
             // We don't want to import these
             if (file.toLowerCase().includes('sample')) continue;
 
-            if (this.alreadyImportingFile(file)) continue;
+            if (this.importing.has(this.sourceKey(seedbox, file))) continue;
 
             let identification: Awaited<ReturnType<Oblecto['seriesIndexer']['identify']>> | undefined;
 
@@ -303,9 +301,7 @@ export default class SeedboxController {
                 continue;
             }
 
-            if (!identification) continue;
-
-            if (!await this.shouldImport(file)) continue;
+            if (!identification || await this.fileAlreadyImported(file)) continue;
 
             logger.info( `Found new episode on ${seedbox.name}: ${basename(file)}`);
 
@@ -322,9 +318,7 @@ export default class SeedboxController {
                 basename(file)
             );
 
-            // Download the file to the first movie directory path
-            // TODO: Add config for where imported files should be stored
-            this.importQueue.pushJob('importEpisode', {
+            this.enqueueImport('importEpisode', {
                 seedbox,
                 origin: file,
                 destination

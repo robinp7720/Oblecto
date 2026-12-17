@@ -14,6 +14,41 @@ describe('TvdbEpisodeIdentifier', function () {
         } as unknown as Oblecto);
     }
 
+    it('refreshes cached misses, shares concurrent requests and expires old matches', async () => {
+        let now = 0;
+        let calls = 0;
+        const first = { id: 1, airedSeason: 1, airedEpisodeNumber: 1 };
+        const second = { id: 2, airedSeason: 1, airedEpisodeNumber: 2 };
+        let listing = [first];
+        const identifier = new TvdbEpisodeIdentifier({
+            tvdb: { getEpisodesBySeriesId: async () => { calls++; return listing; } }
+        } as unknown as Oblecto, () => now);
+        const lookup = (episode: number) => identifier.retrieveEpisode(series, { ...guess, season: 1, episode });
+        assert.equal(await lookup(1), first);
+        listing = [first, second];
+        assert.equal(await lookup(1), first);
+        assert.equal(calls, 1);
+        assert.deepEqual(await Promise.all([lookup(2), lookup(2)]), [second, second]);
+        assert.equal(calls, 2);
+        now += 16 * 60 * 1000;
+        listing = [{ ...second, id: 3 }];
+        assert.equal((await lookup(2)).id, 3);
+        assert.equal(calls, 3);
+    });
+
+    it('retries a failed lookup without caching the rejection', async () => {
+        let calls = 0;
+        const identifier = new TvdbEpisodeIdentifier({
+            tvdb: { getEpisodesBySeriesId: async () => {
+                if (++calls === 1) throw new Error('TVDB unavailable');
+                return [{ id: 1, episodeName: 'Pilot' }];
+            } }
+        } as unknown as Oblecto);
+        const lookup = () => identifier.retrieveEpisode(series, { ...guess, episode_name: 'Pilot' });
+        await assert.rejects(lookup(), /TVDB unavailable/);
+        assert.equal((await lookup()).id, 1);
+    });
+
     it('matches season and episode numbers even when an earlier episode has no name', async function () {
         const episodes = [
             { id: 1, airedSeason: 1, airedEpisodeNumber: 1 },

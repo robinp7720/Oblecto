@@ -19,6 +19,50 @@ const controller = (): SeedboxController => new SeedboxController({
 } as unknown as Oblecto);
 
 describe('Seedbox lifecycle', () => {
+    for (const kind of ['movies', 'tvshows'] as const) {
+        it(`deduplicates concurrent, active and waiting ${kind} imports and releases failed transfers`, async () => {
+            const boxes = new SeedboxController({
+                config: {
+                    seedboxImport: { concurrency: 1 }, fileExtensions: { video: ['mkv'] },
+                    [kind]: { directories: [{ path: '/library' }] }
+                },
+                movieIndexer: { matchFile: async () => ({ movieName: 'Movie' }) },
+                movieUpdater: { aggregateMovieUpdateRetriever: { retrieveInformation: async () => ({}) } },
+                seriesIndexer: { identify: async () => ({ series: { seriesName: 'Series' } }) }
+            } as unknown as Oblecto);
+            const first = Promise.withResolvers<void>();
+            const release = Promise.withResolvers<void>();
+            const second = Promise.withResolvers<void>();
+            const seen: string[] = [];
+            const source = { name: 'box', findAll: async () => ['a.mkv', 'b.mkv'] } as unknown as Seedbox;
+            boxes.fileAlreadyImported = async () => false;
+            boxes.importMovie = boxes.importEpisode = async (_box, origin) => {
+                seen.push(origin);
+                if (seen.length === 1) {
+                    first.resolve();
+                    await release.promise;
+                    throw new Error('transfer interrupted');
+                }
+                second.resolve();
+            };
+            const discover = () => boxes.discover(kind, [source]);
+            try {
+                await Promise.all([discover(), discover()]);
+                await first.promise;
+                await discover();
+                assert.equal(boxes.importQueue.getStats().length, 1);
+                release.resolve();
+                await second.promise;
+                source.findAll = async () => ['a.mkv'];
+                await discover();
+            } finally {
+                release.resolve();
+                await boxes.close();
+            }
+            assert.deepEqual(seen, ['a.mkv', 'b.mkv', 'a.mkv']);
+        });
+    }
+
     it('waits for startup discovery and accepted imports before closing driver connections', async () => {
         const seedboxes = controller();
         const entered = Promise.withResolvers<void>();

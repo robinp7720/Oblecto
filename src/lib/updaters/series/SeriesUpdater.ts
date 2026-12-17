@@ -1,9 +1,5 @@
+import { libraryProviders } from '../../common/libraryProviders.js';
 import AggregateUpdateRetriever from '../../common/AggregateUpdateRetriever.js';
-
-import TmdbSeriesRetriever from './informationRetrievers/TmdbSeriesRetriever.js';
-import TmdbEpisodeRetriever from './informationRetrievers/TmdbEpisodeRetriever.js';
-import TvdbEpisodeRetriever from './informationRetrievers/TvdbEpisodeRetriever.js';
-import TvdbSeriesRetriever from './informationRetrievers/TvdbSeriesRetriever.js';
 
 import { Series } from '../../../models/series.js';
 import { Episode } from '../../../models/episode.js';
@@ -37,15 +33,9 @@ export default class SeriesUpdater {
         this.aggregateSeriesUpdateRetriever = new AggregateUpdateRetriever();
         this.aggregateEpisodeUpdaterRetriever = new AggregateUpdateRetriever();
 
-        const seriesUpdateRetrievers: Record<string, UpdaterConstructor> = {
-            'tmdb': TmdbSeriesRetriever,
-            'tvdb': TvdbSeriesRetriever
-        };
+        const seriesUpdateRetrievers: Record<string, UpdaterConstructor> = libraryProviders.seriesUpdaters;
 
-        const episodeUpdateRetrievers: Record<string, UpdaterConstructor> = {
-            'tmdb': TmdbEpisodeRetriever,
-            'tvdb': TvdbEpisodeRetriever
-        };
+        const episodeUpdateRetrievers: Record<string, UpdaterConstructor> = libraryProviders.episodeUpdaters;
 
         this.availableSeriesUpdaters = Object.keys(seriesUpdateRetrievers);
         this.availableEpisodeUpdaters = Object.keys(episodeUpdateRetrievers);

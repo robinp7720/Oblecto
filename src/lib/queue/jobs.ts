@@ -14,7 +14,6 @@ export interface BackendJobs {
     indexEpisode: { path: string };
     identifyMovieFile: { fileId: number };
     identifyEpisodeFile: { fileId: number };
-    indexFileStreams: File;
     updateFile: File;
     updateFileHash: File;
     updateFileSize: File;

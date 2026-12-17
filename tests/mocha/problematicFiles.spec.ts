@@ -266,7 +266,7 @@ describe('Problematic files', function () {
                 problemStage: 'probe'
             });
 
-            assert.deepEqual(await retryProblem(oblecto, file), { status: 'queued', jobs: ['indexFileStreams', 'updateFileFFProbe'] });
+            assert.deepEqual(await retryProblem(oblecto, file), { status: 'queued', jobs: ['updateFileFFProbe'] });
         });
 
         it('re-identifies by library type', async function () {
@@ -298,7 +298,7 @@ describe('Problematic files', function () {
 
             await MovieFiles.create({ MovieId: movie.id, FileId: linked.id });
 
-            assert.deepEqual(await retryProblem(oblecto, linked), { status: 'queued', jobs: ['indexFileStreams', 'updateFileFFProbe'] });
+            assert.deepEqual(await retryProblem(oblecto, linked), { status: 'queued', jobs: ['updateFileFFProbe'] });
             assert.deepEqual(await retryProblem(oblecto, unlinked), { status: 'queued', jobs: ['identifyMovieFile'] });
         });
 
@@ -557,7 +557,7 @@ describe('Problematic files', function () {
                 removedIds: [gone.id],
                 skippedIds: [outside.id]
             });
-            assert.deepEqual(oblecto.queue.queued.map((job: { id: string }) => job.id).sort(), ['identifyMovieFile', 'indexFileStreams', 'updateFileFFProbe']);
+            assert.deepEqual(oblecto.queue.queued.map((job: { id: string }) => job.id).sort(), ['identifyMovieFile', 'updateFileFFProbe']);
 
             oblecto.queue.queued = [];
 

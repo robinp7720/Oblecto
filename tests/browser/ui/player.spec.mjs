@@ -63,7 +63,7 @@ function json (route, body, status = 200) {
 
 // `me` answers /api/v1/me; the body of every new playback session is pushed
 // onto `sessions`.
-async function stub (page, { me = account(), sessions = [], updates = [], progress = [], markers = {}, episode = EPISODE, thumbnailStatus = 200, nextEpisode, artworkStatus = 404 } = {}) {
+async function stub (page, { me = account(), sessions = [], failCreateAt = 0, updates = [], progress = [], markers = {}, episode = EPISODE, thumbnailStatus = 200, nextEpisode, artworkStatus = 404 } = {}) {
   // Everything is namespaced under a dedicated API origin so the stubs cannot
   // collide with the dev server's own module paths.
   const selectedTracks = { ...SESSION.selectedTracks }
@@ -94,8 +94,10 @@ async function stub (page, { me = account(), sessions = [], updates = [], progre
       const method = request.method()
       if ((method === 'POST' && path === '/playback/sessions') || method === 'PATCH') {
         const requestBody = request.postDataJSON()
-        if (method === 'POST') sessions.push(requestBody)
-        else updates.push(requestBody)
+        if (method === 'POST') {
+          sessions.push(requestBody)
+          if (sessions.length === failCreateAt) return json(route, { message: 'Temporary failure' }, 503)
+        } else updates.push(requestBody)
         fileId = requestBody.fileId ?? fileId
         for (const key of ['audioStreamIndex', 'subtitleStreamIndex', 'subtitleMode']) {
           if (requestBody[key] !== undefined) selectedTracks[key] = requestBody[key]
@@ -441,6 +443,29 @@ test.describe('@desktop @phone playback menus', () => {
     await page.keyboard.press('c')
     await expect.poll(() => updates.at(-1)?.subtitleMode).toBe('off')
   })
+
+  for (const switchSource of [false, true]) {
+    test(`retry after a failed ${switchSource ? 'source switch' : 'first session'} opens the requested file`, async ({ page }) => {
+      const sessions = []
+      const errors = await boot(page, { sessions, failCreateAt: switchSource ? 2 : 1 })
+      if (switchSource) {
+        await play(page)
+        await page.getByRole('button', { name: 'Playback settings', exact: true }).click()
+        await page.getByRole('button', { name: /^Source / }).click()
+        await page.getByRole('radio', { name: /godspeed.720p/ }).click()
+      } else {
+        await page.evaluate(episode => window.__store.setPlaying({ title: episode.episodeName, type: 'episode', entity: episode, startAt: 17 }), EPISODE)
+      }
+      const retry = page.getByRole('button', { name: 'Retry', exact: true })
+      await retry.click()
+      await expect(retry).toBeHidden()
+      await expect.poll(() => page.locator('.player-root video').evaluate(video => video.readyState)).toBeGreaterThanOrEqual(2)
+      expect(sessions.map(session => session.fileId)).toEqual(switchSource ? [11, 12, 12] : [11, 11])
+      expect(sessions.at(-1).position).toBe(sessions.at(-2).position)
+      if (!switchSource) expect(sessions[1].position).toBe(17)
+      expect(errors).toEqual([])
+    })
+  }
 
   test('playback errors open the source page directly', async ({ page }) => {
     await boot(page)
