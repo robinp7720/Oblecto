@@ -85,7 +85,7 @@ test.describe('@desktop login', () => {
     await page.getByRole('button', { name: 'Sign in with another account' }).click()
     await page.getByLabel('Username').fill('hidden')
     await page.getByLabel('Password', { exact: true }).fill('secret')
-    await page.getByRole('button', { name: 'Sign In', exact: true }).click()
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click()
     await expect(page).not.toHaveURL(/\/login/)
     expect(logins).toEqual([{ username: 'hidden', password: 'secret' }])
   })
@@ -104,14 +104,54 @@ test('@desktop @phone external login centres the logo above the form', async ({ 
   await expect(page.getByRole('button', { name: 'Back to profiles' })).toHaveCount(0)
   await expect(page.locator('.login-panel h1, .login-panel > p')).toHaveCount(0)
   const panel = page.locator('.login-panel')
-  await expect(panel).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
-  await expect(panel).toHaveCSS('border-width', '0px')
-  await expect(panel).toHaveCSS('box-shadow', 'none')
+  for (const surface of [panel, page.locator('.login-form')]) {
+    await expect(surface).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+    await expect(surface).toHaveCSS('border-width', '0px')
+    await expect(surface).toHaveCSS('box-shadow', 'none')
+  }
+  await expect(username).toHaveCSS('height', '48px')
+  await expect(username).toHaveCSS('font-size', '16px')
+  await username.focus()
+  await expect(username).toHaveCSS('border-color', 'rgb(104, 224, 220)')
+  await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toHaveCSS('background-color', 'rgb(255, 115, 77)')
 
   const logo = await page.locator('.brand-logo').boundingBox()
   const field = await username.boundingBox()
   expect(logo.y + logo.height).toBeLessThan(field.y)
   expect(Math.abs(logo.x + logo.width / 2 - (field.x + field.width / 2))).toBeLessThan(2)
+})
+
+test('@desktop @phone external login can reveal the password and masks it again during sign-in', async ({ page }) => {
+  const logins = await boot(page, { local: false, users: [] })
+  const password = page.getByLabel('Password', { exact: true })
+  const show = page.getByRole('button', { name: 'Show password' })
+  await page.getByLabel('Username').fill('reader')
+  await password.fill('example')
+  await expect(password).toHaveAttribute('type', 'password')
+  await show.click()
+  await expect(password).toHaveAttribute('type', 'text')
+  await expect(password).toHaveValue('example')
+  await page.getByRole('button', { name: 'Hide password' }).click()
+  await expect(password).toHaveAttribute('type', 'password')
+  expect(logins).toEqual([])
+
+  let pending
+  await page.route('**/auth/login', async route => {
+    if (route.request().method() === 'OPTIONS') return route.fallback()
+    pending = route
+    await page.unroute('**/auth/login')
+  })
+  await show.click()
+  await password.press('Enter')
+  const busy = page.getByRole('button', { name: 'Signing in…' })
+  await expect(busy).toBeDisabled()
+  await expect(busy.locator('svg')).toBeVisible()
+  await expect(password).toHaveAttribute('type', 'password')
+  await reply(pending, { message: 'Incorrect password' }, 401)
+  await expect(page.getByRole('alert')).toHaveText('Wrong username or password.')
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await expect(page).not.toHaveURL(/\/login/)
+  expect(logins).toEqual([{ username: 'reader', password: 'example' }])
 })
 
 test.describe('@phone login', () => {

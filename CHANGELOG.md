@@ -4,7 +4,7 @@
 
 ### Sign-in
 
-- The web sign-in page now centers a larger Oblecto logo directly above the form, without an outer panel. Expand **Server address** below **Sign In** to view or change the server.
+- The web sign-in page now has larger fields, a show-password button and a coral **Sign in** button with a progress indicator. The current server appears below the form. Choose **Change** to edit the address.
 
 ### Artwork
 

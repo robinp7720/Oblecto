@@ -49,6 +49,8 @@ oblecto start
 
 `oblecto adduser` asks for the password when you pass `-`. Then open `http://localhost:8080` and sign in. Add your library folders under Settings.
 
+The sign-in form shows the current server below **Sign in**. To switch servers, choose **Change**, enter the full server URL and select **Save**. Switching servers clears the password field.
+
 With SQLite, Oblecto uses the native `sqlite3` module when its binary is installed, and Node's built-in `node:sqlite` otherwise. The native module keeps the server responsive during long queries, which matters for large libraries. npm 12 skips the step that installs its binary, so to get it, allow that step:
 
 ```sh
