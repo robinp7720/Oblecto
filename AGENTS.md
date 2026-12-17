@@ -31,7 +31,7 @@ Conventions
 - `dist/` and `Oblecto-Web/dist/` are build outputs; avoid editing.
 - `node_modules/` and `Oblecto-Web/node_modules/` are vendor.
 
-## Completion: commit and push
+## Completion: commit, push and deploy
 
 - Unless the user explicitly asks otherwise, completing a task includes committing and pushing all
   working-tree changes, including pre-existing edits and new files. This is standing authorization;
@@ -42,5 +42,9 @@ Conventions
   updated submodule references.
 - When multiple agents share a checkout, coordinate one final commit and push after all workers
   finish their changes.
-- Verify that the push succeeded and the working trees are clean. Report the commit IDs and any
-  check or push failures.
+- Verify that the push succeeded and the working trees are clean.
+- Always deploy changed application components after checks and verify the result on the running
+  server. For Oblecto-Web, run `npm run build` inside `Oblecto-Web/` with `OBLECTO_WEB_DIST_ROOT`
+  unset. This publishes to the live `/web/` route without a server restart. A temporary build
+  alone does not deploy the frontend.
+- Report the commit IDs, deployment status and any check, push or deployment failures.
