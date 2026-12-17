@@ -4,7 +4,7 @@
 
 ### Sign-in
 
-- The web sign-in page now centers the Oblecto logo above the username and password form and removes the introductory heading and text.
+- The web sign-in page now centers a larger Oblecto logo above the username and password fields. Expand **Server address** below **Sign In** to view or change the server.
 
 ### Artwork
 

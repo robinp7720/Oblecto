@@ -213,11 +213,21 @@ test('@desktop Discover bookmarks open Home and a failed popular shelf can be re
   await expect(page.locator('.welcome')).toHaveCount(0)
 })
 
-test('@phone login keeps configured server editable', async ({ page }) => {
+test('@desktop @phone login hides the editable server address below Sign In', async ({ page }) => {
   await boot(page, '/login', () => false, false)
-  await expect(page.getByText(`Server address: ${API}`)).toBeVisible()
-  await page.getByRole('button', { name: 'Change', exact: true }).click()
-  await expect(page.getByRole('textbox', { name: 'Server address' })).toHaveValue(API)
+  const toggle = page.getByText('Server address', { exact: true })
+  const address = page.getByLabel('Server address')
+  await expect(toggle).toBeVisible()
+  await expect(address).toBeHidden()
+  const submit = await page.getByRole('button', { name: 'Sign In', exact: true }).boundingBox()
+  expect((await toggle.boundingBox()).y).toBeGreaterThanOrEqual(submit.y + submit.height)
+
+  await toggle.click()
+  await expect(address).toHaveValue(API)
+  await address.fill(`${API}/other`)
+  await toggle.click()
+  await expect(address).toBeHidden()
+  expect(await page.evaluate(() => localStorage.getItem('oblecto.host'))).toBe(`${API}/other`)
 })
 
 
