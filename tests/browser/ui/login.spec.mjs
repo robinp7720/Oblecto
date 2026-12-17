@@ -103,6 +103,10 @@ test('@desktop @phone external login centres the logo above the form', async ({ 
   await expect(page.locator('.profile-tile')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Back to profiles' })).toHaveCount(0)
   await expect(page.locator('.login-panel h1, .login-panel > p')).toHaveCount(0)
+  const panel = page.locator('.login-panel')
+  await expect(panel).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await expect(panel).toHaveCSS('border-width', '0px')
+  await expect(panel).toHaveCSS('box-shadow', 'none')
 
   const logo = await page.locator('.brand-logo').boundingBox()
   const field = await username.boundingBox()
