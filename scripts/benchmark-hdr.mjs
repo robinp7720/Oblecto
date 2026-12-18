@@ -24,14 +24,14 @@ async function probe(file) {
   return JSON.parse(stdout).streams
 }
 
-// Move the final resize into the first zscale operation on the synthetic source only.
-function resizeEarly(args, height) {
+// Reconstruct the old full-resolution tone map for comparison with production.
+function resizeLate(args, height) {
   const i = args.indexOf('-vf') + 1
   const dimensions = `w=-2:h='min(${height},ih)'`
   const first = 'zscale=t=linear:npl=100'
-  const late = `,scale=${dimensions}`
-  assert(i && args[i].startsWith(first + ',') && args[i].includes(late), 'Review the changed production filter graph.')
-  args[i] = args[i].replace(late, '').replace(first, `${first}:${dimensions}:f=bicubic`)
+  const early = `${first}:${dimensions}:f=bicubic`
+  assert(i && args[i].startsWith(early + ',') && args[i].includes(',fps=30'), 'Review the changed production filter graph.')
+  args[i] = args[i].replace(early, first).replace(',fps=30', `,scale=${dimensions},fps=30`)
 }
 
 async function measure(media, height, early, output) {
@@ -42,7 +42,7 @@ async function measure(media, height, early, output) {
     ffmpeg: () => 'ffmpeg',
     transcoding: () => ({ hardwareAcceleration: false }),
     run: async (binary, args, signal, timeout) => {
-      if (early) resizeEarly(args, height)
+      if (!early) resizeLate(args, height)
       args[args.indexOf('-loglevel') + 1] = 'info'
       const { stderr } = await exec(binary, ['-benchmark', ...args], { signal, timeout })
       const times = /bench: utime=([\d.]+)s stime=([\d.]+)s/.exec(stderr)
@@ -83,7 +83,7 @@ try {
       const row = { height, trial }
       // Alternate order to distribute cache and thermal effects.
       for (const candidate of trial % 2 ? [true, false] : [false, true]) {
-        row[candidate ? 'early' : 'current'] = await measure(media, height, candidate, candidate ? early : current)
+        row[candidate ? 'early' : 'legacy'] = await measure(media, height, candidate, candidate ? early : current)
       }
       const { stderr } = await exec('ffmpeg', [
         '-hide_banner', '-i', current, '-i', early, '-lavfi', '[0:v][1:v]ssim', '-an', '-f', 'null', '-'

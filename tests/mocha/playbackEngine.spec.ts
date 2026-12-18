@@ -9,7 +9,7 @@ import type { Server } from 'node:http';
 import { PlaybackService } from '../../src/lib/playback/PlaybackService.js';
 import { run, Scheduler } from '../../src/lib/playback/process.js';
 import { SegmentCache } from '../../src/lib/playback/cache.js';
-import { planPlayback } from '../../src/lib/playback/planner.js';
+import { planPlayback, renditionBandwidth } from '../../src/lib/playback/planner.js';
 import { embyPlayback } from '../../src/lib/embyEmulation/ServerAPI/playback.js';
 import type EmbyEmulation from '../../src/lib/embyEmulation/index.js';
 import { byteRange } from '../../src/lib/playback/http.js';
@@ -66,6 +66,31 @@ describe('Playback planner and validation', () => {
         assert.deepEqual(planPlayback(media, { quality: 'auto' }).renditions.map(r => r.height), [240, 360, 480, 720]);
         assert.deepEqual(planPlayback(media, { quality: 'auto', maxBitrate: 1800000 }).renditions.map(r => r.height), [240, 360, 480]);
         assert.equal(planPlayback(media, { quality: 1080 }).renditions[0].height, 720);
+    });
+    it('uses Auto direct delivery only for compatible originals within the client budget', () => {
+        const options = { quality: 'auto', capabilities: { directPlayBitrate: 700000 } } as const;
+        assert.equal(planPlayback(media, options).method, 'direct');
+        const constrained = [
+            { forceHls: true }, { maxBitrate: 500000 }, { audioStreamIndex: 2 },
+            { subtitleStreamIndex: 4 }, { capabilities: { directPlayBitrate: 600000 } }
+        ];
+        for (const extra of constrained) assert.equal(planPlayback(media, { ...options, ...extra }).method, 'transcode');
+        assert.equal(planPlayback({ ...media, container: 'mkv' }, options).method, 'transcode');
+        assert.equal(planPlayback(media, { ...options, quality: 360 }).method, 'transcode');
+        for (const directPlayBitrate of [-1, 0, '1000000', Infinity]) {
+            assert.throws(() => validateOptions({ capabilities: { directPlayBitrate } } as never), PlaybackError);
+        }
+    });
+    it('bounds the peak TS rate including overhead even below the lowest rendition', () => {
+        for (const maxBitrate of [200000, 300000, 500000, 570801, 1800000]) {
+            const plan = planPlayback(media, { quality: 'auto', maxBitrate });
+            for (const r of plan.renditions) {
+                assert.ok(r.bitrate > 0);
+                assert.ok(renditionBandwidth(plan, r.bitrate).peak <= maxBitrate);
+            }
+        }
+        const adaptive = planPlayback(media, { quality: 'auto' });
+        assert.ok(renditionBandwidth(adaptive, 300000).peak >= 568000);
     });
     it('uses bitrate ceilings without forcing conversion and advertises transport overhead', () => {
         const plan = planPlayback(media, { maxBitrate: 1000000 });
@@ -217,9 +242,9 @@ describe('Real FFmpeg playback delivery', function () {
         assert.equal(service.sessions.has(first.sessionId), false);
         await service.stop(replacement);
     });
-    it('tone-maps ten-bit HDR input to tagged eight-bit SDR output', async () => {
-        const source = path.join(root, 'hdr.mkv');
-        await run('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30', '-t', '1', '-vf', 'format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc', '-c:v', 'ffv1', '-threads', '2', source]);
+    for (const transfer of ['smpte2084', 'arib-std-b67']) it(`downscales ten-bit ${transfer} input to tagged eight-bit SDR output`, async () => {
+        const source = path.join(root, `${transfer}.mkv`);
+        await run('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30', '-t', '1', '-vf', `format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=${transfer}:colorspace=bt2020nc`, '-c:v', 'ffv1', '-threads', '2', source]);
         const session = await service.create({ ...file, path: source, extension: 'mkv' } as File, 'alice', null, { quality: 'auto' });
         assert.equal(session.plan.method, 'transcode');
         assert.equal(session.plan.hdr, true);
@@ -229,6 +254,7 @@ describe('Real FFmpeg playback delivery', function () {
         const output = path.join(root, 'sdr.ts');
         await fs.writeFile(output, new Uint8Array(await response.arrayBuffer()));
         const metadata = JSON.parse(await run('ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', output]));
+        assert.equal(metadata.streams[0].height, 240);
         assert.equal(metadata.streams[0].pix_fmt, 'yuv420p');
         assert.equal(metadata.streams[0].color_transfer, 'bt709');
         assert.equal(metadata.streams[0].color_primaries, 'bt709');
@@ -245,6 +271,7 @@ describe('Real FFmpeg playback delivery', function () {
         assert.ok(Number(bandwidth[1]) > Number(bandwidth[2]), 'transport overhead is advertised');
         const playlist = await (await fetch(`${prefix}/360.m3u8`)).text();
         assert.match(playlist, /PLAYLIST-TYPE:VOD/); assert.match(playlist, /360-2.ts/); assert.match(playlist, /ENDLIST/);
+        let firstStart = 0;
         for (const [variant, segment] of [['360', 0], ['480', 1], ['360', 2]] as const) {
             const response = await fetch(`${prefix}/${variant}-${segment}.ts`);
             assert.equal(response.status, 200, await response.clone().text());
@@ -254,7 +281,8 @@ describe('Real FFmpeg playback delivery', function () {
             const video = metadata.streams.find((stream: any) => stream.codec_type === 'video');
             const audio = metadata.streams.find((stream: any) => stream.codec_type === 'audio');
             assert.equal(video.height, Number(variant));
-            assert.ok(Math.abs(Number(video.start_time) - segment * 2) < 0.15, `video timestamp ${video.start_time}`);
+            if (segment === 0) firstStart = Number(video.start_time);
+            assert.ok(Math.abs(Number(video.start_time) - firstStart - segment * 2) < 0.001, `video timestamp ${video.start_time}`);
             assert.ok(Math.abs(Number(video.start_time) - Number(audio.start_time)) < 0.15, 'A/V drift');
         }
         const subtitles = await (await fetch(`${prefix}/subtitle.vtt`)).text();
@@ -282,7 +310,44 @@ describe('Real FFmpeg playback delivery', function () {
         }
         assert.notEqual(hashes[0], hashes[1], 'Subtitle must be visible after the seek');
     });
-    it('falls back once on hardware failure and keeps subsequent segments on software', async () => {
+    for (const hardwareAccelerator of ['vaapi', 'cuda'] as const) it(`uses ${hardwareAccelerator} decode and recovers from an unsupported GPU filter`, async () => {
+        const calls: string[][] = [];
+        const codec = hardwareAccelerator === 'cuda' ? 'h264_nvenc' : 'h264_vaapi';
+        const encoder = new SegmentEncoder({
+            cache: service.cache,
+            ffmpeg: () => service.ffmpeg,
+            transcoding: () => ({ hardwareAcceleration: true, hardwareAccelerator }),
+            vaapiDevice: () => '/dev/dri/renderD129',
+            run: (_binary, args) => {
+                if (args.includes('-encoders')) return Promise.resolve(codec);
+                calls.push(args);
+                if (calls.length === 2) return Promise.reject(new PlaybackError('ENCODING_FAILED', 'unsupported GPU filter', 503));
+                return Promise.resolve('');
+            }
+        });
+        const session = await service.create(file, 'alice', null, { quality: 240, subtitleMode: 'off' });
+        try {
+            await encoder.segment(session, '240', 0, 'unused');
+            assert.equal(session.videoEncoder, `${hardwareAccelerator} + ${codec}`);
+            const first = calls[0];
+            assert.ok(first.indexOf('-hwaccel') >= 0 && first.indexOf('-hwaccel') < first.indexOf('-i'));
+            assert.ok(first[first.indexOf('-vf') + 1].includes(`scale_${hardwareAccelerator}`));
+            if (hardwareAccelerator === 'vaapi') assert.ok(first.includes('/dev/dri/renderD129'));
+            const hdr = { ...session.plan.video!, codec_name: 'hevc', color_transfer: 'smpte2084', pix_fmt: 'yuv420p10le' };
+            session.plan = { ...session.plan, video: hdr, hdr: true };
+            await encoder.segment(session, '240', 1, 'unused');
+            await encoder.segment(session, '240', 2, 'unused');
+            assert.equal(calls.length, 4);
+            const filter = (n: number) => calls[n][calls[n].indexOf('-vf') + 1];
+            assert.match(filter(1), hardwareAccelerator === 'vaapi' ? /tonemap_vaapi/ : /hwdownload.*tonemap=/);
+            assert.match(filter(2), /zscale=t=linear.*min\(240,ih\).*tonemap=/);
+            assert.ok(!filter(2).includes(',scale='));
+            assert.equal(filter(2), filter(3));
+            assert.ok(calls.slice(2).every(args => !args.includes('-hwaccel') && args.includes(codec)));
+            assert.equal(session.videoEncoder, codec);
+        } finally { await service.stop(session); }
+    });
+    it('falls back to software after GPU decode and encode fail and remembers the failure', async () => {
         const selected: string[] = [];
         const encoder = new SegmentEncoder({
             cache: service.cache,
@@ -302,7 +367,8 @@ describe('Real FFmpeg playback delivery', function () {
             const second = path.join(root, 'fallback-second.ts');
             await encoder.segment(session, '360', 0, first);
             await encoder.segment(session, '360', 1, second);
-            assert.deepEqual(selected, ['h264_nvenc', 'libx264', 'libx264']);
+            assert.deepEqual(selected, ['h264_nvenc', 'h264_nvenc', 'libx264', 'libx264']);
+            assert.equal(session.videoEncoder, 'libx264');
             assert.ok((await fs.stat(first)).size > 0);
             assert.ok((await fs.stat(second)).size > 0);
         } finally { await service.stop(session); }

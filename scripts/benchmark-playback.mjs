@@ -70,7 +70,7 @@ try {
         if (!started) { window.metrics.firstPlaybackMs = performance.now() - requested; started = true; }
         if (stalledAt !== null) { window.metrics.rebufferDurationMs += performance.now() - stalledAt; stalledAt = null; }
       });
-      window.start = async quality => { requested = performance.now(); const s = await window.controller.open(1, { quality, capabilities: browserCapabilities(video), subtitleMode: 'off' }, requested); if (s) window.controller.attach(video); };
+      window.start = async quality => { requested = performance.now(); const s = await window.controller.open(1, { quality, forceHls: quality === 'auto', capabilities: browserCapabilities(video), subtitleMode: 'off' }, requested); if (s) window.controller.attach(video); };
       window.ready = true;
     ` } })
     bundles.set(mode, result.outputFiles[0].text)

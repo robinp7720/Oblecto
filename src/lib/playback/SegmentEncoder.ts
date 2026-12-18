@@ -3,6 +3,7 @@ import type { PlaybackSession } from './PlaybackService.js';
 import type { SegmentCache } from './cache.js';
 import { run } from './process.js';
 import { trackOperations } from './planner.js';
+import { PlaybackError } from './types.js';
 
 export interface EncoderDependencies {
     cache: Pick<SegmentCache, 'acquire'>;
@@ -15,6 +16,7 @@ export interface EncoderDependencies {
 /** Generates segments and owns hardware detection/fallback; session lifetime stays with the caller. */
 export class SegmentEncoder {
     private hardware?: Promise<string | null>;
+    private readonly unsupportedDecode = new Set<string>();
     private readonly run: typeof run;
     constructor(private readonly dependencies: EncoderDependencies) {
         this.run = dependencies.run ?? run;
@@ -74,7 +76,11 @@ export class SegmentEncoder {
         if (plan.audio) args.push('-map', `0:${plan.audio.index}`);
         else args.push('-an');
         args.push('-sn');
-        const encode = async (hardware: string | null) => {
+        // Preserve the original subtitle canvas. Otherwise shrink HDR frames
+        // before the expensive floating point color conversion and tone map.
+        const earlyResize = plan.hdr && !plan.burnSubtitles && (plan.video?.height ?? 0) > quality.height;
+        const dimensions = `w=-2:h='min(${quality.height},ih)'`;
+        const encode = async (hardware: string | null, device?: 'cuda' | 'vaapi'): Promise<void> => {
             const command = [...args];
             if (trackOperations(s.plan).video !== 'encode') {
                 if (plan.video) command.push('-c:v', 'copy');
@@ -84,9 +90,27 @@ export class SegmentEncoder {
             else {
                 if (plan.video) {
                     const filters: string[] = [];
-                    if (plan.hdr)
+                    if (device) {
+                        command.unshift('-hwaccel', device, '-hwaccel_output_format', device);
+                        if (device === 'vaapi')
+                            command.unshift('-hwaccel_device', this.dependencies.vaapiDevice() ?? '/dev/dri/renderD128');
+                        if (plan.hdr && device === 'vaapi') {
+                            filters.push(
+                                `scale_vaapi=${dimensions}:format=p010le`,
+                                'tonemap_vaapi=format=nv12:p=bt709:t=bt709:m=bt709'
+                            );
+                        } else if (plan.hdr) {
+                            // NVENC has no equivalent PQ tone mapper. Keep the
+                            // software color path, with hardware HEVC/AV1 decode.
+                            filters.push('hwdownload', 'format=p010le', 'format=yuv420p10le');
+                        } else {
+                            filters.push(`scale_${device}=${dimensions}:format=nv12`);
+                        }
+                    }
+                    const deviceFrames = device !== undefined && !(plan.hdr && device === 'cuda');
+                    if (plan.hdr && !deviceFrames)
                         filters.push(
-                            'zscale=t=linear:npl=100',
+                            earlyResize ? `zscale=t=linear:npl=100:${dimensions}:f=bicubic` : 'zscale=t=linear:npl=100',
                             'format=gbrpf32le',
                             'zscale=p=bt709',
                             'tonemap=tonemap=hable:desat=0',
@@ -134,6 +158,7 @@ export class SegmentEncoder {
                                     filters,
                                     quality,
                                     hardware,
+                                    'source',
                                     start,
                                     outputArgs,
                                     signal
@@ -165,6 +190,7 @@ export class SegmentEncoder {
                         filters,
                         quality,
                         hardware,
+                        deviceFrames ? 'device' : earlyResize ? 'resized' : 'source',
                         start,
                         outputArgs,
                         signal
@@ -198,11 +224,34 @@ export class SegmentEncoder {
         const hardware =
             trackOperations(s.plan).video === 'encode' ? await this.encoder() : null;
         try {
-            await encode(hardware);
+            const codec = plan.video?.codec_name ?? '';
+            const device = hardware === 'h264_vaapi' ? 'vaapi' : 'cuda';
+            const key = `${device}/${codec}/${plan.hdr ? 'hdr' : 'sdr'}`;
+            const canDecode = hardware !== null && !plan.burnSubtitles &&
+                ['h264', 'hevc', 'vp9', 'av1'].includes(codec) &&
+                (!plan.hdr || (plan.video?.color_transfer === 'smpte2084' && plan.video.pix_fmt === 'yuv420p10le')) &&
+                !this.unsupportedDecode.has(key);
+            if (canDecode) {
+                try {
+                    await encode(hardware, device);
+                    s.videoEncoder = `${device} + ${hardware}`;
+                } catch (error) {
+                    if (signal.aborted || (error instanceof PlaybackError && error.code !== 'ENCODING_FAILED')) throw error;
+                    // Some devices can encode H.264 but lack a source decoder
+                    // or VPP filter. Retain their encoder on subsequent jobs.
+                    this.unsupportedDecode.add(key);
+                    await encode(hardware);
+                    s.videoEncoder = hardware;
+                }
+            } else {
+                await encode(hardware);
+                if (trackOperations(plan).video === 'encode') s.videoEncoder = hardware ?? 'libx264';
+            }
         } catch (error) {
-            if (!hardware || signal.aborted) throw error;
+            if (hardware === null || signal.aborted || (error instanceof PlaybackError && error.code !== 'ENCODING_FAILED')) throw error;
             this.hardware = Promise.resolve(null);
             await encode(null);
+            s.videoEncoder = 'libx264';
         }
         s.delivery.generationMs = Date.now() - begun;
         s.encodingSpeed = length / Math.max(0.001, (Date.now() - begun) / 1000);
@@ -213,16 +262,16 @@ export class SegmentEncoder {
         filters: string[],
         quality: { height: number; bitrate: number },
         hardware: string | null,
+        frames: 'device' | 'resized' | 'source',
         start: number,
         outputArgs: string[],
         signal: AbortSignal
     ): Promise<void> {
-        filters.push(
-            `scale=w=-2:h='min(${quality.height},ih)'`,
-            'fps=30',
-            'format=yuv420p'
-        );
-        if (hardware === 'h264_vaapi') {
+        const deviceFrames = frames === 'device';
+        if (frames === 'source') filters.push(`scale=w=-2:h='min(${quality.height},ih)'`);
+        filters.push('fps=30');
+        if (!deviceFrames) filters.push('format=yuv420p');
+        if (hardware === 'h264_vaapi' && !deviceFrames) {
             command.unshift(
                 '-vaapi_device',
                 this.dependencies.vaapiDevice() ??
@@ -239,7 +288,7 @@ export class SegmentEncoder {
         } else command.push('-vf', filters.join(','));
         if (s.plan.hdr) command.push('-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709');
         command.push('-c:v', hardware ?? 'libx264');
-        if (!hardware)
+        if (hardware === null)
             command.push(
                 '-preset',
                 'veryfast',
@@ -263,7 +312,7 @@ export class SegmentEncoder {
             '-force_key_frames',
             'expr:gte(t,n_forced*2)',
             '-pix_fmt',
-            hardware === 'h264_vaapi' ? 'vaapi' : 'yuv420p'
+            hardware === 'h264_vaapi' ? 'vaapi' : deviceFrames ? 'cuda' : 'yuv420p'
         );
         if (s.plan.audio)
             command.push(
@@ -277,8 +326,11 @@ export class SegmentEncoder {
                 '48000'
             );
         command.push(
+            // Reserve the same two-frame reorder delay in every TS segment.
+            // Otherwise the muxer shifts only the initial negative DTS to zero
+            // and the first switch can request a fragment already buffered.
             '-output_ts_offset',
-            String(start),
+            String(start + 2 / 30),
             '-muxdelay',
             '0',
             '-muxpreload',

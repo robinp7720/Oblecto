@@ -16,6 +16,25 @@ test('original playback starts, seeks, resumes and cleans up', async ({ page, re
     await page.click('#stop');
     await expect.poll(async () => (await request.get('/debug')).json()).toEqual([]);
 });
+test('Auto uses a compatible original with bandwidth to spare and falls back to HLS', async ({ page }) => {
+    await page.evaluate(() => {
+        Object.defineProperty(navigator, 'connection', { configurable: true, value: { downlink: 20, saveData: false } });
+        return (window as any).start('auto', 0, false);
+    });
+    await page.waitForFunction(() => document.querySelector('video')!.currentTime > 0.2);
+    expect(await page.evaluate(() => (window as any).controller.session.method)).toBe('direct');
+    await page.evaluate(() => (window as any).controller.fallback());
+    await page.waitForFunction(() => document.querySelector('video')!.currentTime > 1);
+    expect(await page.evaluate(() => (window as any).controller.session.method)).toBe('transcode');
+    await expect(page.locator('#error')).toHaveText('');
+});
+test('Auto keeps HLS when data saving is enabled', async ({ page }) => {
+    await page.evaluate(() => {
+        Object.defineProperty(navigator, 'connection', { configurable: true, value: { downlink: 20, saveData: true } });
+        return (window as any).start('auto', 0, false);
+    });
+    expect(await page.evaluate(() => (window as any).controller.session.method)).toBe('transcode');
+});
 test('adaptive playback seeks across qualities without resetting absolute position', async ({ page }) => {
     await page.evaluate(() => (window as any).start('auto', 5));
     await page.waitForFunction(() => document.querySelector('video')!.currentTime > 5.2);
@@ -42,9 +61,15 @@ test('media failures stop retrying and expose an actionable error', async ({ pag
 for (const mode of ['segment', 'window']) {
     test(`${mode}: Auto starts at zero and releases its startup quality cap`, async ({ page, request }) => {
         await request.post('/debug/encoder', { data: { mode } });
-        await page.evaluate(() => (window as any).start('auto', 0));
+        const release = Promise.withResolvers<void>();
+        await page.route('**/*-1.ts?*', async route => { await release.promise; await route.continue(); });
+        try {
+            await page.evaluate(() => (window as any).start('auto', 0));
+            await page.waitForFunction(() => document.querySelector('video')!.currentTime > 0.1);
+            expect(await page.evaluate(() => (window as any).controller.hls?.autoLevelCapping ?? 0)).toBe(0);
+        } finally { release.resolve(); }
         await page.waitForFunction(() => document.querySelector('video')!.currentTime > 2);
-        expect(await page.evaluate(() => (window as any).controller.hls?.autoLevelCapping ?? -1)).toBe(-1);
+        await expect.poll(() => page.evaluate(() => (window as any).controller.hls?.autoLevelCapping ?? -1)).toBe(-1);
         await expect(page.locator('#error')).toHaveText('');
     });
 }

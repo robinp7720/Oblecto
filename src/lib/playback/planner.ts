@@ -129,12 +129,16 @@ export function planPlayback(
     const sourceBitrate = Math.ceil((media.size * 8) / media.duration);
     const overBudget = options.maxBitrate !== undefined && sourceBitrate * 1.1 > options.maxBitrate;
     const adaptive = options.quality === 'auto' || typeof options.quality === 'number' || overBudget;
+    // Auto may bypass HLS only with an explicit client bandwidth estimate.
+    // The estimate never restricts the adaptive ladder or overrides a hard ceiling.
+    const autoDirect = options.quality === 'auto' && sourceBitrate > 0 &&
+        sourceBitrate <= (c.directPlayBitrate ?? 0) && !overBudget;
     const direct =
         videoOK &&
         audioOK &&
         tracksOK &&
         !burnSubtitles &&
-        !adaptive &&
+        (!adaptive || autoDirect) &&
         !options.forceHls &&
         (c.containers ?? ['mp4', 'm4v']).includes(media.container);
     const method = direct
@@ -158,17 +162,14 @@ export function planPlayback(
         (r) =>
             r.height <= height &&
             (options.maxBitrate === undefined ||
-                (r.bitrate + (audio ? 128000 : 0)) * 1.1 <= options.maxBitrate)
+                encodedBandwidth(r.bitrate, !!audio).peak <= options.maxBitrate)
     );
     if (!renditions.length)
         renditions = [
             {
                 id: 'low',
                 height: Math.max(2, Math.floor(Math.min(height, 240) / 2) * 2),
-                bitrate: Math.min(
-                    300000,
-                    Math.floor((options.maxBitrate ?? 928000) / 1.1) - (audio ? 128000 : 0)
-                )
+                bitrate: lowVideoBitrate(options.maxBitrate, !!audio)
             }
         ];
     if (typeof options.quality === 'number')
@@ -211,10 +212,29 @@ export function planPlayback(
     };
 }
 
-/** MPEG-TS allowance prevents advertising only elementary video bitrate to ABR clients. */
+// Short TS segments carry frequent audio packets and tables even at low video rates.
+function encodedBandwidth(videoBitrate: number, audio: boolean): { average: number; peak: number } {
+    const average = videoBitrate + (audio ? 128000 : 0);
+    const reserve = Math.min(audio ? 100000 : 32000, Math.floor(videoBitrate / 3));
+    return { average, peak: Math.ceil(average * 1.1) + reserve };
+}
+
+function lowVideoBitrate(limit: number | undefined, audio: boolean): number {
+    if (limit === undefined) return 300000;
+    // Use the same peak calculation as the manifest even below the lowest rung.
+    let low = 1;
+    let high = 300000;
+    while (low < high) {
+        const mid = Math.ceil((low + high) / 2);
+        if (encodedBandwidth(mid, audio).peak <= limit) low = mid;
+        else high = mid - 1;
+    }
+    return low;
+}
+
 export function renditionBandwidth(plan: PlaybackPlan, bitrate: number): { average: number; peak: number } {
-    const average = Math.ceil(plan.videoOperation === 'encode' || (plan.videoOperation === undefined && plan.method === 'transcode')
-        ? bitrate + (plan.audio ? 128000 : 0) : bitrate);
+    if (trackOperations(plan).video === 'encode') return encodedBandwidth(bitrate, !!plan.audio);
+    const average = Math.ceil(bitrate);
     return { average, peak: Math.ceil(average * 1.1) };
 }
 

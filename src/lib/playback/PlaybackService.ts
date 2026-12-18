@@ -59,6 +59,7 @@ export class PlaybackSession {
     failure: string | null = null;
     bufferingReports = 0;
     encodingSpeed: number | null = null;
+    videoEncoder: string | null = null;
     delivery = {
         queueWaitMs: 0, generationMs: 0, bufferedSeconds: 0, rebufferDurationMs: 0
     };
@@ -378,6 +379,8 @@ export class PlaybackService {
                 s.revision++;
                 s.options = next;
                 s.plan = plan;
+                s.videoEncoder = null;
+                s.encodingSpeed = null;
                 s.position = Math.min(
                     next.position ?? s.position,
                     s.media.duration
@@ -517,6 +520,7 @@ export class PlaybackService {
                 timings: { ...s.timings },
                 bufferingReports: s.bufferingReports,
                 encodingSpeed: s.encodingSpeed,
+                videoEncoder: s.videoEncoder,
                 delivery: { ...s.delivery },
                 operations: trackOperations(s.plan),
                 failure: s.failure,

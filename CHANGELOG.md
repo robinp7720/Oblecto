@@ -83,7 +83,9 @@ Upgrading from 1.0? The database updates itself at start (migrations 0006 to 001
 
 ### Performance
 
-- The playback benchmark accepts `--trace` to correlate stalls with media requests. A new [HDR benchmark](docs/STREAMING.md#testing-hdr-downscaling) compares two resize orders on synthetic 4K video. Production playback settings are unchanged.
+- Auto can play compatible originals directly when the browser reports enough bandwidth. Adaptive playback waits for a buffer before switching up. More conservative peak estimates and aligned segment timestamps reduce stalls and duplicate requests during quality changes.
+- HDR downscaling now happens before software tone mapping when subtitles do not need burning. Configured NVIDIA and VAAPI devices can decode and scale video. VAAPI can also tone-map ten-bit PQ input. Server status shows the encoder used after fallback.
+- The playback benchmark accepts `--trace` to correlate stalls with media requests. A new [HDR benchmark](docs/STREAMING.md#testing-hdr-downscaling) compares two resize orders on synthetic 4K video. Window mode remains opt-in.
 - Playback defaults to Auto for unset preferences, starts at a low rendition, adds 240p, bounds browser buffering and overlaps encoding ahead with downloads. Compatible video is copied while unsupported audio converts to AAC; bitrate ceilings no longer force unnecessary video encoding.
 - Opt-in `streaming.encoderMode: "window"` produces sequential two-second HLS segments in bounded 12-second runs. Completed segments are served during production; producers and staging are cancelled and awaited on seeks/revisions/stop. Concurrent cache admission respects its budget.
 - Migration 0017 persists versioned probe/keyframe preparation for reuse after restart. Diagnostics add track operations, queue/generation time, buffered seconds and rebuffer duration. A temporary-fixture Chromium benchmark compares an archived baseline and both encoder modes under controlled network limits; window mode remains opt-in pending release performance acceptance.

@@ -39,7 +39,7 @@ Status of the feature tracks this file used to plan in detail, as of 13 December
 
 ## Next
 
-- **HDR transcoding.** Compare [resizing before tone mapping](docs/STREAMING.md#testing-hdr-downscaling) on real HDR material. Verify highlights, motion, subtitle rendering and sustained speed during simultaneous playback before changing the encoder.
+- **HDR transcoding.** Validate [early resizing](docs/STREAMING.md#testing-hdr-downscaling) and GPU paths on representative HDR displays and drivers. Check highlights, motion, subtitle rendering and sustained speed during simultaneous playback.
 - **Sequential playback rollout.** Window mode remains opt-in until repeatable startup/rebuffer and direct-play regression targets pass on representative media and clients; see [performance acceptance](docs/STREAMING.md#performance-acceptance).
 
 - **Favourites for other media in the native app.** Movie, series and episode favourites and movie/series watchlists are available. Seasons, people and collections still need native favourite controls.
@@ -54,6 +54,8 @@ Status of the feature tracks this file used to plan in detail, as of 13 December
 - **Jellyfin.** QuickConnect, device and session lists, remote control of Jellyfin apps, creating and deleting users, library folder management, and creating collections and playlists. See `src/lib/embyEmulation/PLAN.md` for the full list.
 
 ## Change log
+
+- 2026-12-18 Improved Auto direct playback and adaptive switching, aligned segment timestamps, moved HDR resizing earlier and added GPU decoding, scaling and VAAPI tone mapping with fallback diagnostics.
 
 - 2026-12-13 Added language-aware artwork retrieval and management for movies, series and episodes.
 

@@ -30,6 +30,7 @@ export type Capabilities = {
     maxBitDepth?: number;
     maxAudioChannels?: number;
     maxHeight?: number;
+    directPlayBitrate?: number;
     hdr?: boolean;
     nativeTracks?: boolean;
     hls?: boolean;
@@ -148,7 +149,8 @@ export function validateOptions(input: PlaybackOptions): PlaybackOptions {
             'maxLevel',
             'maxBitDepth',
             'maxAudioChannels',
-            'maxHeight'
+            'maxHeight',
+            'directPlayBitrate'
         ] as const) {
             if (
                 c[key] !== undefined &&

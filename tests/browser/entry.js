@@ -7,8 +7,8 @@ window.controller = new PlaybackController(client, state => {
   window.playbackState = { ...window.playbackState, ...state }
   document.querySelector('#error').textContent = window.playbackState.error || ''
 })
-window.start = async (quality = 'original', position = 0) => {
-  const session = await window.controller.open(1, { capabilities: browserCapabilities(video), quality, position, subtitleMode: 'off' })
+window.start = async (quality = 'original', position = 0, forceHls = quality === 'auto') => {
+  const session = await window.controller.open(1, { capabilities: browserCapabilities(video), forceHls, quality, position, subtitleMode: 'off' })
   if (session) window.controller.attach(video, true)
 }
 document.querySelector('#start').onclick = () => window.start()
