@@ -45,9 +45,22 @@ The default remains `segment` until comparative performance acceptance passes. S
 
 The queue schedules waiting sessions fairly. This is on-demand encoding, so slow CPUs can still buffer; diagnostics expose startup time, encoding speed, queue depth and buffering reports. Session diagnostics add `operations` (video/audio copy, encode or none) and `delivery`: latest queue wait and generation time in milliseconds, reported buffered seconds, and cumulative reported rebuffer duration in milliseconds. Rebuffer duration excludes initial startup, seeking and intentional pause. Missing client telemetry starts at zero; these counters are transient and are not persisted as viewing history. A 60-second preparation deadline produces an actionable error instead of an indefinite wait. The browser bounds network retries and decoder recovery, and falls back once to HLS when direct playback fails or stalls without advancing.
 
+## Diagnosing slow streams
+
+Start with your session in Settings → Server status or `GET /api/v1/status/sessions` for the fields below. Compare several samples while the problem is happening. Queue and generation times describe the latest work, which can include prefetch.
+
+| Symptom | What to check | First action |
+| --- | --- | --- |
+| Slow before the first byte | Compare `timings.probeMs` and `planMs` with `preparationMs`. Remux may scan the entire file for keyframes. | Run **Analyse playback** off-peak if preparation metadata is missing. |
+| Playback repeatedly drains the buffer | Compare `delivery.generationMs` with the duration generated. A single worker taking over 2 s per 2 s segment falls behind. In window mode use `encodingSpeed` for the whole run. | Check `operations.video`. Try Original on a compatible client with enough bandwidth. Check whether it actually selects direct play or video copy. |
+| High `queueWaitMs` with busy workers | Check concurrent viewers, analysis jobs, CPU and memory. | Measure a single viewer before raising concurrency. Extra encoders compete for CPU and memory. |
+| Fast generation but rising `rebufferDurationMs` | Compare request start, first byte and completion against the remaining buffer, especially after quality changes. | Check actual segment bytes and transfer times. Try a lower fixed quality to isolate switching or bandwidth issues. |
+
 ## Performance acceptance
 
 Run `npm run benchmark:playback -- --baseline-ref <commit> --runs 5 --play-seconds 8` from the repository root. The harness archives the specified backend and matching frontend submodule revision into a temporary directory, then compares that baseline, current segment mode and window mode using synthetic 720p H.264/AAC media. It uses Chromium network emulation at 0.75, 1.5, 3 and 10 Mbps with 100 ms latency; Original is compared at 10 Mbps. JSON lines report first playback, cumulative rebuffering, selected height, failures and p95/mean summaries. Browser code is loaded before throttling, so this measures the media pipeline rather than deferred application download. One initial cold preparation is followed by warm preparation; OS file caches are not flushed. Use an idle machine and more runs for release acceptance.
+
+Add `--trace` to include video events and media requests in each trial. Event `ms` and request `startMs`, `firstByteMs` and `endMs` share the page's time origin. Subtract the start time for latency. Requests include the asset name and encoded body bytes, omitting session URLs and tokens. A cancelled request can report zero bytes or a zero first-byte timestamp. Requests still downloading when the trial ends can be absent.
 
 Before changing the default to window mode, require at least 20% lower p95 adaptive startup and 50% less rebuffer duration than the recorded baseline in constrained-network cases with measurable buffering; direct startup must stay within 10%, with no new playback failures. Also verify concurrent viewers, mid-playback bandwidth drops, cache pressure and actual Safari/iOS, Jellyfin clients, subtitles/HDR and configured GPUs. A short synthetic benchmark alone does not satisfy that release gate.
 
@@ -68,6 +81,40 @@ There were no playback failures. Auto used the new 240p rendition on the 0.75 Mb
 ### Browser regression limitation (7 November 2026)
 
 The backend-refactor validation passed 26 browser cases and skipped the 18 Chromium-only bandwidth cases on Firefox/WebKit. WebKit's `media failures stop retrying and expose an actionable error` case intermittently timed out waiting for playback to advance after retry: two of three isolated reruns passed. The same failure reproduced against pre-refactor backend `83876c3` with the same frontend and browser runtime. Media requests returned 200 after retry but the first segment was repeatedly requested. This remains a pre-existing playback recovery issue to investigate; the backend extraction does not establish that this acceptance case is reliable.
+
+### Browser measurements (18 December 2026)
+
+On backend `8d2d3c4` and web `1ccb4ea`, three Chromium trials per mode used the 720p fixture, 100 ms latency and eight seconds of Auto playback. Original measured startup only. The archived baseline was the same commit in segment mode, providing a repeatability check. The host was shared and some trials overlapped other CPU work. These are exploratory measurements.
+
+| Connection | Final height | Segment median startup | Window median startup | Segment mean stall time | Window mean stall time |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Auto, 0.75 Mbps | 240p | 2.26 s | 2.25 s | 0 s | 0 s |
+| Auto, 3 Mbps | 480p | 1.15 s | 1.11 s | 0.55 s | 0.21 s |
+| Auto, 10 Mbps | 720p | 0.86 s | 0.85 s | 0 s | 0.10 s |
+| Original, 10 Mbps | 720p | 0.69 s | 0.69 s | — | — |
+
+All 36 trials started. Window mode missed the startup target. At 3 Mbps its worst startup was 1.45 s versus 1.63 s for segment mode and 1.46 s for the archived repeat. Mean stall time for that repeat was 0.92 s, illustrating the variability. Keep window mode opt-in and repeat with more trials on an idle host before drawing rollout conclusions.
+
+A separate 3 Mbps segment-mode trace showed a 314 ms stall near the eight-second mark as playback switched from 240p to 480p. The two-second segment `480-4.ts` took 2.48 s to load, with 1.29 s before the first byte and 1.19 s for the body. The browser also fetched both resolutions for segment indices 1 and 2. Test delaying an upward switch until the buffer can cover generation **and** download time. Track duplicate bytes, stalls and time to reach 480p together to expose the quality tradeoff.
+
+The same trace's first 240p segment was 141,940 bytes, about 568 kbps over two seconds. The manifest advertised 471 kbps peak. Measure peak and average transport rates over longer samples before tuning the fixed 10% allowance in `renditionBandwidth`.
+
+### Testing HDR downscaling
+
+Run `npm run benchmark:hdr -- --runs 3` on an idle host with FFmpeg, ffprobe, libx265, libx264, zscale, tonemap and SSIM support. Add `--seek` to encode the second segment starting between keyframes. This CPU-intensive test generates a temporary four-second 3840×2160 24 fps HEVC Main 10 test pattern tagged BT.2020/PQ with AAC audio. It uses no library files or server configuration.
+
+The script asks `SegmentEncoder` to generate two seconds of video at 240p and 720p. For the experiment it moves the final resize into the first `zscale` filter, reducing the number of pixels entering the floating-point tone mapper. It alternates which version runs first. Both versions use the same software encoder and bitrate settings.
+
+Each JSON pair reports generation time in milliseconds, output bytes and, when available, FFmpeg CPU seconds and peak resident memory in KiB. Generation excludes fixture creation, verification, HTTP and queue time. The script checks resolution, codecs, 60 decoded video frames, A/V start times and BT.709 tags. SSIM measures similarity to the current decoded output. A score of 1 means identical samples. The test pattern cannot establish how real highlights, skin tones or fine detail will look.
+
+On 18 December 2026, three paired runs per height used FFmpeg 9.1-3 on a shared Ryzen 5 3600X host. The benchmark ran at reduced priority (`nice -n 10`) alongside an active transcode. Medians below describe the first two seconds of media. CPU and memory columns show current → early resize.
+
+| Output | Current elapsed | Early resize elapsed | CPU seconds | Peak memory | SSIM |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 240p | 24.08 s | 2.87 s | 17.90 → 3.29 | 1111 → 723 MiB | 0.950 |
+| 720p | 26.84 s | 6.11 s | 19.37 → 5.65 | 1179 → 832 MiB | 0.980 |
+
+Early resizing saved 82% of CPU time at 240p and 71% at 720p. Both medians still exceeded the two-second playback budget under load. A separate single seek trial also passed output checks at both heights. The next step is a visual comparison on real PQ and HLG sources, including burned subtitles, followed by sustained single-viewer and concurrent playback tests. The experimental filter runs only in the benchmark.
 
 ## Federation
 

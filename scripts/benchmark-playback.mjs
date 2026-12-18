@@ -17,6 +17,7 @@ const ref = option('--baseline-ref')
 if (!ref) throw new Error('Supply --baseline-ref <commit> to compare against an immutable baseline.')
 const runs = Number(option('--runs', '5'))
 const playSeconds = Number(option('--play-seconds', '8'))
+const trace = process.argv.includes('--trace')
 const profiles = option('--mbps', '0.75,1.5,3,10').split(',').map(Number)
 if (!profiles.length || profiles.some(mbps => !Number.isFinite(mbps) || mbps <= 0 || mbps > 1000)) throw new Error('Use comma-separated positive Mbps values.')
 if (!Number.isSafeInteger(runs) || runs < 1 || runs > 30 || !Number.isFinite(playSeconds) || playSeconds < 0 || playSeconds > 30) throw new Error('Use 1–30 runs and 0–30 playback seconds.')
@@ -97,12 +98,31 @@ try {
           try {
             await page.goto(`http://127.0.0.1:${server.address().port}/${mode}`)
             await page.waitForFunction(() => window.ready)
+            if (trace) await page.evaluate(() => {
+              const video = document.querySelector('video')
+              window.metrics.events = []
+              for (const type of ['playing', 'waiting', 'resize']) {
+                video.addEventListener(type, () => window.metrics.events.push({
+                  type, ms: Math.round(performance.now()), position: video.currentTime, height: video.videoHeight
+                }))
+              }
+            })
             await client.send('Network.enable')
             await client.send('Network.emulateNetworkConditions', { offline: false, latency: 100, downloadThroughput: mbps * 1e6 / 8, uploadThroughput: 1e6 / 8 })
             await page.evaluate(quality => window.start(quality), quality)
             await page.waitForFunction(() => window.metrics.firstPlaybackMs !== null || window.failure, null, { timeout: 45000 })
             if (quality === 'auto' && playSeconds) await page.waitForFunction(seconds => document.querySelector('video').currentTime >= seconds || window.failure, playSeconds, { timeout: 90000 })
             const metrics = await page.evaluate(() => ({ ...window.metrics, error: window.failure ?? null, height: document.querySelector('video').videoHeight }))
+            if (trace) {
+              // Keep only asset names. URLs include per-session tokens.
+              metrics.requests = await page.evaluate(() => performance.getEntriesByType('resource')
+                .filter(entry => new URL(entry.name).pathname.startsWith('/media/'))
+                .map(entry => ({
+                  asset: new URL(entry.name).pathname.split('/').pop(),
+                  startMs: Math.round(entry.startTime), firstByteMs: Math.round(entry.responseStart),
+                  endMs: Math.round(entry.responseEnd), bytes: entry.encodedBodySize
+                })))
+            }
             const row = { mode, quality, mbps, trial, ...metrics }; rows.push(row); console.log(JSON.stringify(row))
             await page.evaluate(() => window.controller.destroy())
           } finally { await page.close() }

@@ -83,6 +83,7 @@ Upgrading from 1.0? The database updates itself at start (migrations 0006 to 001
 
 ### Performance
 
+- The playback benchmark accepts `--trace` to correlate stalls with media requests. A new [HDR benchmark](docs/STREAMING.md#testing-hdr-downscaling) compares two resize orders on synthetic 4K video. Production playback settings are unchanged.
 - Playback defaults to Auto for unset preferences, starts at a low rendition, adds 240p, bounds browser buffering and overlaps encoding ahead with downloads. Compatible video is copied while unsupported audio converts to AAC; bitrate ceilings no longer force unnecessary video encoding.
 - Opt-in `streaming.encoderMode: "window"` produces sequential two-second HLS segments in bounded 12-second runs. Completed segments are served during production; producers and staging are cancelled and awaited on seeks/revisions/stop. Concurrent cache admission respects its budget.
 - Migration 0017 persists versioned probe/keyframe preparation for reuse after restart. Diagnostics add track operations, queue/generation time, buffered seconds and rebuffer duration. A temporary-fixture Chromium benchmark compares an archived baseline and both encoder modes under controlled network limits; window mode remains opt-in pending release performance acceptance.

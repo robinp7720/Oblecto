@@ -39,6 +39,7 @@ Status of the feature tracks this file used to plan in detail, as of 13 December
 
 ## Next
 
+- **HDR transcoding.** Compare [resizing before tone mapping](docs/STREAMING.md#testing-hdr-downscaling) on real HDR material. Verify highlights, motion, subtitle rendering and sustained speed during simultaneous playback before changing the encoder.
 - **Sequential playback rollout.** Window mode remains opt-in until repeatable startup/rebuffer and direct-play regression targets pass on representative media and clients; see [performance acceptance](docs/STREAMING.md#performance-acceptance).
 
 - **Favourites for other media in the native app.** Movie, series and episode favourites and movie/series watchlists are available. Seasons, people and collections still need native favourite controls.
