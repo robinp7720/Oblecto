@@ -172,6 +172,8 @@ npm run verify           # source lint, backend + test typecheck, and unit/integ
 
 `npm run build` builds both web apps and the server into `dist/`. `npm run test:network` runs the tests that call the real metadata services. The Playwright suites run with `npm run test:player:ui` and `npm run test:playback:browser`.
 
+Run `npm run benchmark:transcode` to [compare software transcoding modes](docs/STREAMING.md#fixed-quality-transcoding) with synthetic video. Add `-- --hdr` for a CPU-intensive 4K HDR source.
+
 To run the web app from Vite's dev server against a local Oblecto, add its origin to `server.corsOrigins`.
 
 Building a desktop client or handing implementation to another agent? Start with the [desktop client guide](docs/DESKTOP_CLIENTS.md), then use the [complete endpoint index](docs/API_ENDPOINTS.md) and [response models](docs/API_MODELS.md). They cover authentication, browsing, playback lifecycle, progress, remote control, examples and an acceptance checklist.

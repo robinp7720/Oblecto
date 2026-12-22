@@ -60,6 +60,49 @@ Start with your session in Settings → Server status or `GET /api/v1/status/ses
 | High `queueWaitMs` with busy workers | Check concurrent viewers, analysis jobs, CPU and memory. | Measure a single viewer before raising concurrency. Extra encoders compete for CPU and memory. |
 | Fast generation but rising `rebufferDurationMs` | Compare request start, first byte and completion against the remaining buffer, especially after quality changes. | Check actual segment bytes and transfer times. Try a lower fixed quality to isolate switching or bandwidth issues. |
 
+## Fixed-quality transcoding
+
+Use `npm run benchmark:transcode` to separate transcoding cost from browser startup and bandwidth. It generates 24 seconds of synthetic 1080p24 H.264 video with AAC in a temporary directory. It requests 720p H.264/AAC output through the production planner, software encoder and cache. Segment mode starts 12 FFmpeg processes in sequence. Window mode starts two, publishing each completed segment through `SegmentWindows`. One producer runs at a time. No server, config, library files or GPU are needed.
+
+| Argument after `--` | Effect |
+| --- | --- |
+| `--hdr` | Generate 4K HEVC Main 10 with BT.2020/PQ tags. Requires libx265, zscale and tonemap. CPU intensive. |
+| `--gop 2` | Request source keyframes every two seconds instead of ten. Accepts 1–24 seconds. |
+| `--height 1080` | Set a fixed output height from the HLS ladder. |
+| `--threads 4` | Override the libx264 thread count for this experiment only. Omit for production settings, currently two threads. Zero selects automatic threading. |
+| `--runs 5` | Repeat each mode five times. Default three, range 1–30. |
+
+JSON lines include per-trial measurements and medians. `readyMs` lists cumulative time to each published file. `firstMs` measures availability of the first two seconds. `elapsedMs` ends at the last publication. Divide 24 seconds by elapsed seconds to get `speed`, where 1× just keeps pace with playback. `cpuSeconds` sums FFmpeg user and system time across threads. The harness alternates mode order and waits for each producer to exit so its CPU report is complete. It checks every segment with ffprobe for H.264/AAC, resolution, pixel format, 60 decoded video frames, timestamp alignment, A/V start skew and, for HDR input, BT.709 transfer. Fixture creation and verification are outside the timed interval.
+
+These are encoder and cache measurements. The harness excludes concurrent encoders, prefetch scheduling, HTTP, bandwidth adaptation and player buffering. Use the [browser benchmark](#performance-acceptance) to measure time to first playback and stalls. Matching the bitrate settings does not guarantee identical sizes or visual quality.
+
+### Why sequential requests matter
+
+[Jellyfin's HLS controller](https://github.com/jellyfin/jellyfin/blob/v10.11.5/Jellyfin.Api/Controllers/DynamicHlsController.cs#L1400-L1550) can keep the current transcode running for nearby requests and start a replacement for a distant seek. Oblecto's default `segment` mode opens the input and seeks for every two seconds of video. With [FFmpeg input seeking](https://ffmpeg.org/ffmpeg.html#Main-options), the decoder may need to start at an earlier keyframe and discard frames up to the requested position. This can repeat much of the same decoding on successive requests. Window mode spreads process startup and seeking across six segments and limits how much work continues after a pause.
+
+### Software measurements (22 December 2026)
+
+Medians from three runs per mode on a shared Ryzen 5 3600X, FFmpeg 9.1-3, backend `3ace447`, `nice -n 10`, 720p output. Each row shows segment → window. The comparison uses two Oblecto modes. Jellyfin served as a design reference.
+
+| Source | Keyframe interval | Encoder threads | First segment (ms) | All 24 s (s) | Speed | FFmpeg CPU (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1080p H.264 | 2 s | 2 | 471 → 490 | 5.65 → 3.67 | 4.25× → 6.54× | 13.52 → 11.87 |
+| 1080p H.264 | 10 s | 2 | 463 → 493 | 6.28 → 3.75 | 3.82× → 6.40× | 17.25 → 12.17 |
+| 1080p H.264 | 10 s | 4 | 468 → 495 | 6.06 → 3.75 | 3.96× → 6.40× | 18.00 → 12.87 |
+| 4K HEVC PQ | 10 s | 2 | 1328 → 1472 | 22.82 → 10.73 | 1.05× → 2.24× | 114.55 → 48.38 |
+
+On the 1080p fixture, increasing the keyframe interval from two to ten seconds raised segment-mode CPU cost by 28%. Window-mode CPU cost rose by only 3%. The difference is consistent with repeated decoding between keyframes.
+
+On the HDR fixture, windows cut CPU time by 58% and roughly doubled sustained throughput. The first segment took 144 ms longer. Across the three HDR trials, 15 of 33 gaps between successive publications exceeded two seconds in segment mode, with a maximum of 2.49 seconds. All 33 gaps in window mode stayed below two seconds, with a maximum of 1.82 seconds. An existing playback buffer can absorb an occasional slow segment.
+
+Increasing libx264 from two threads to four with the ten-second H.264 keyframe interval barely changed first-segment time. Total elapsed time fell 3.5% in segment mode and stayed within 1% in window mode. CPU time rose in both modes. Keep the two-thread setting pending tests at higher resolutions and with multiple viewers.
+
+### Next experiments
+
+1. **Keep the encoder running during steady playback.** In `AssetDelivery`, test generating the first segment alone after startup, a seek or a quality switch. On consecutive requests at the same quality, try the existing bounded window producer. Measure the extra seek before the second segment, queue waits for other viewers, and work discarded on another switch. Compare with starting a window immediately. Track first playback and stalls separately.
+2. **Avoid video encoding when possible.** [Jellyfin distinguishes remux and audio-only conversion](https://jellyfin.org/docs/general/post-install/transcoding/). Oblecto already supports both, but Auto currently requests a video ladder when compatible H.264 cannot play directly because of its container or audio. Test a single video-copy stream for clients with ample bandwidth, prepared keyframes and compatible subtitles. Keep adaptive fallback for bandwidth drops or decoder failure. Avoid adding a full-file scan to startup.
+3. **Check the hardware path on a GPU host.** Compare verified hardware decode, scaling, tone mapping and encoding with software fallback on identical input. Check video quality, driver compatibility and two simultaneous viewers. A successful encoder probe alone cannot establish that the filters ran on the GPU.
+
 ## Performance acceptance
 
 Run `npm run benchmark:playback -- --baseline-ref <commit> --runs 5 --play-seconds 8` from the repository root. The harness archives the specified backend and matching frontend submodule revision into a temporary directory, then compares that baseline, current segment mode and window mode using synthetic 720p H.264/AAC media. The Auto trials force HLS to exercise the rendition ladder even when the browser reports a fast connection. The harness uses Chromium network emulation at 0.75, 1.5, 3 and 10 Mbps with 100 ms latency; Original is compared at 10 Mbps. JSON lines report first playback, cumulative rebuffering, selected height, failures and p95/mean summaries. Browser code is loaded before throttling, so this measures the media pipeline rather than deferred application download. One initial cold preparation is followed by warm preparation; OS file caches are not flushed. Use an idle machine and more runs for release acceptance.

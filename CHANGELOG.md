@@ -83,6 +83,7 @@ Upgrading from 1.0? The database updates itself at start (migrations 0006 to 001
 
 ### Performance
 
+- The [fixed-quality transcoding benchmark](docs/STREAMING.md#fixed-quality-transcoding) measures first-segment latency, sustained speed and FFmpeg CPU time in segment and window modes. It uses synthetic SDR or HDR video and leaves server settings unchanged.
 - Auto can play compatible originals directly when the browser reports enough bandwidth. Adaptive playback waits for a buffer before switching up. More conservative peak estimates and aligned segment timestamps reduce stalls and duplicate requests during quality changes.
 - HDR downscaling now happens before software tone mapping when subtitles do not need burning. Configured NVIDIA and VAAPI devices can decode and scale video. VAAPI can also tone-map ten-bit PQ input. Server status shows the encoder used after fallback.
 - The playback benchmark accepts `--trace` to correlate stalls with media requests. A new [HDR benchmark](docs/STREAMING.md#testing-hdr-downscaling) compares two resize orders on synthetic 4K video. Window mode remains opt-in.
