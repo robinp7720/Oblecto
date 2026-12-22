@@ -47,9 +47,9 @@ try {
   await run('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-t', '60', '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '2', '-g', '120', '-pix_fmt', 'yuv420p', '-c:a', 'aac', source])
   const file = { id: 1, path: source, extension: 'mp4', host: 'local' }
   const bundles = new Map()
-  for (const mode of ['baseline', 'segment', 'window']) {
+  for (const mode of ['baseline', 'segment', 'window', 'adaptive']) {
     const Service = mode === 'baseline' ? Baseline : Current
-    services.set(mode, new Service({ config: { ffmpeg: {}, streaming: { encoderMode: mode === 'window' ? 'window' : 'segment', cacheDirectory: path.join(root, `cache-${mode}`) }, transcoding: {} } }))
+    services.set(mode, new Service({ config: { ffmpeg: {}, streaming: { encoderMode: mode === 'baseline' ? 'segment' : mode, cacheDirectory: path.join(root, `cache-${mode}`) }, transcoding: {} } }))
     const controller = mode === 'baseline' ? path.join(baselineWeb, 'PlaybackController.js') : path.join(repo, 'Oblecto-Web/src/playback/PlaybackController.js')
     const result = await build({ bundle: true, format: 'esm', write: false, stdin: { resolveDir: repo, contents: `
       import Controller, { browserCapabilities } from ${JSON.stringify(controller)};
@@ -93,7 +93,7 @@ try {
   for (const quality of ['auto', 'original']) {
     for (const mbps of quality === 'auto' ? profiles : [10]) {
       for (let trial = 0; trial < runs; trial++) {
-        for (const mode of ['baseline', 'segment', 'window']) {
+        for (const mode of ['baseline', 'segment', 'window', 'adaptive']) {
           const page = await browser.newPage(); const client = await page.context().newCDPSession(page)
           try {
             await page.goto(`http://127.0.0.1:${server.address().port}/${mode}`)
@@ -131,7 +131,7 @@ try {
     }
   }
   const p95 = values => { const sorted = values.filter(Number.isFinite).sort((a, b) => a - b); return sorted[Math.ceil(sorted.length * 0.95) - 1] ?? null }
-  for (const quality of ['auto', 'original']) for (const mbps of quality === 'auto' ? profiles : [10]) for (const mode of ['baseline', 'segment', 'window']) {
+  for (const quality of ['auto', 'original']) for (const mbps of quality === 'auto' ? profiles : [10]) for (const mode of ['baseline', 'segment', 'window', 'adaptive']) {
     const group = rows.filter(row => row.mode === mode && row.quality === quality && row.mbps === mbps)
     console.log(JSON.stringify({ summary: true, mode, quality, mbps, p95StartupMs: p95(group.map(row => row.firstPlaybackMs)), meanRebufferMs: group.reduce((sum, row) => sum + row.rebufferDurationMs, 0) / group.length, failures: group.filter(row => row.error).length }))
   }

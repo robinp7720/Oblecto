@@ -11,11 +11,14 @@ export interface EncoderDependencies {
     transcoding(): Pick<IConfig['transcoding'], 'hardwareAcceleration' | 'hardwareAccelerator'>;
     vaapiDevice(): string | undefined;
     run?: typeof run;
+    lifetime?: AbortSignal;
 }
 
 /** Generates segments and owns hardware detection/fallback; session lifetime stays with the caller. */
 export class SegmentEncoder {
     private hardware?: Promise<string | null>;
+    private filters?: Promise<string>;
+    private readonly unsupportedToneMap = new Set<string>();
     private readonly unsupportedDecode = new Set<string>();
     private readonly run: typeof run;
     constructor(private readonly dependencies: EncoderDependencies) {
@@ -34,11 +37,21 @@ export class SegmentEncoder {
                       ? 'h264_vaapi'
                       : null;
             if (!candidate) return null;
-            const available = await this.run(this.ffmpeg, [
-                '-hide_banner',
-                '-encoders'
-            ]).catch(() => '');
-            return available.includes(candidate) ? candidate : null;
+            // FFmpeg can advertise NVENC/VAAPI even when the device is absent
+            // from the container. Probe once without opening a viewer's file.
+            const vaapi = type === 'vaapi';
+            const device = this.dependencies.vaapiDevice() ?? '/dev/dri/renderD128';
+            try {
+                await this.run(this.ffmpeg, [
+                    '-v', 'error', '-nostdin',
+                    ...(vaapi ? ['-vaapi_device', device] : []),
+                    '-f', 'lavfi', '-i', 'color=size=256x256:rate=1',
+                    '-frames:v', '1',
+                    ...(vaapi ? ['-vf', 'format=nv12,hwupload'] : []),
+                    '-c:v', candidate, '-f', 'null', '-'
+                ], this.dependencies.lifetime, 5000);
+                return candidate;
+            } catch { return null; }
         })();
         return this.hardware;
     }
@@ -80,7 +93,7 @@ export class SegmentEncoder {
         // before the expensive floating point color conversion and tone map.
         const earlyResize = plan.hdr && !plan.burnSubtitles && (plan.video?.height ?? 0) > quality.height;
         const dimensions = `w=-2:h='min(${quality.height},ih)'`;
-        const encode = async (hardware: string | null, device?: 'cuda' | 'vaapi'): Promise<void> => {
+        const encode = async (hardware: string | null, device?: 'cuda' | 'vaapi', toneMap?: 'cuda' | 'opencl'): Promise<void> => {
             const command = [...args];
             if (trackOperations(s.plan).video !== 'encode') {
                 if (plan.video) command.push('-c:v', 'copy');
@@ -99,16 +112,29 @@ export class SegmentEncoder {
                                 `scale_vaapi=${dimensions}:format=p010le`,
                                 'tonemap_vaapi=format=nv12:p=bt709:t=bt709:m=bt709'
                             );
+                        } else if (toneMap === 'cuda') {
+                            filters.push(
+                                `scale_cuda=${dimensions}:format=p010le`,
+                                'tonemap_cuda=format=yuv420p:p=bt709:t=bt709:m=bt709:tonemap=hable:desat=0'
+                            );
+                        } else if (toneMap === 'opencl') {
+                            // Stock FFmpeg can use an OpenCL GPU. Resize before the
+                            // transfer and explicitly exclude CPU OpenCL devices.
+                            command.unshift('-init_hw_device', 'opencl=ocl:,device_type=gpu', '-filter_hw_device', 'ocl');
+                            filters.push(
+                                `scale_cuda=${dimensions}:format=p010le`,
+                                'hwdownload', 'format=p010le', 'hwupload',
+                                'tonemap_opencl=format=nv12:p=bt709:t=bt709:m=bt709:tonemap=hable:desat=0',
+                                'hwdownload', 'format=nv12'
+                            );
                         } else if (plan.hdr) {
-                            // NVENC has no equivalent PQ tone mapper. Keep the
-                            // software color path, with hardware HEVC/AV1 decode.
                             filters.push('hwdownload', 'format=p010le', 'format=yuv420p10le');
                         } else {
                             filters.push(`scale_${device}=${dimensions}:format=nv12`);
                         }
                     }
-                    const deviceFrames = device !== undefined && !(plan.hdr && device === 'cuda');
-                    if (plan.hdr && !deviceFrames)
+                    const deviceFrames = device !== undefined && (!plan.hdr || device === 'vaapi' || toneMap === 'cuda');
+                    if (plan.hdr && !deviceFrames && !toneMap)
                         filters.push(
                             earlyResize ? `zscale=t=linear:npl=100:${dimensions}:f=bicubic` : 'zscale=t=linear:npl=100',
                             'format=gbrpf32le',
@@ -190,7 +216,7 @@ export class SegmentEncoder {
                         filters,
                         quality,
                         hardware,
-                        deviceFrames ? 'device' : earlyResize ? 'resized' : 'source',
+                        deviceFrames ? 'device' : earlyResize || toneMap ? 'resized' : 'source',
                         start,
                         outputArgs,
                         signal
@@ -226,15 +252,33 @@ export class SegmentEncoder {
         try {
             const codec = plan.video?.codec_name ?? '';
             const device = hardware === 'h264_vaapi' ? 'vaapi' : 'cuda';
-            const key = `${device}/${codec}/${plan.hdr ? 'hdr' : 'sdr'}`;
+            const key = `${device}/${codec}/${plan.video?.pix_fmt}/${plan.video?.color_transfer}`;
             const canDecode = hardware !== null && !plan.burnSubtitles &&
                 ['h264', 'hevc', 'vp9', 'av1'].includes(codec) &&
                 (!plan.hdr || (plan.video?.color_transfer === 'smpte2084' && plan.video.pix_fmt === 'yuv420p10le')) &&
                 !this.unsupportedDecode.has(key);
             if (canDecode) {
                 try {
-                    await encode(hardware, device);
-                    s.videoEncoder = `${device} + ${hardware}`;
+                    let mapper: string | undefined;
+                    if (device === 'cuda' && plan.hdr) {
+                        this.filters ??= this.run(this.ffmpeg, ['-hide_banner', '-filters'], this.dependencies.lifetime, 5000).catch(() => '');
+                        const available = await this.filters;
+                        for (const candidate of ['cuda', 'opencl'] as const) {
+                            const name = `tonemap_${candidate}`;
+                            if (!available.includes(name) || this.unsupportedToneMap.has(name)) continue;
+                            try {
+                                await encode(hardware, device, candidate);
+                                mapper = name;
+                                break;
+                            } catch (error) {
+                                if (signal.aborted || !(error instanceof PlaybackError) || error.code !== 'ENCODING_FAILED') throw error;
+                                this.unsupportedToneMap.add(name);
+                            }
+                        }
+                    }
+                    if (mapper === undefined) await encode(hardware, device);
+                    const filter = plan.hdr ? ` + ${mapper ?? (device === 'vaapi' ? 'tonemap_vaapi' : 'software tone map')}` : '';
+                    s.videoEncoder = `${device}${filter} + ${hardware}`;
                 } catch (error) {
                     if (signal.aborted || (error instanceof PlaybackError && error.code !== 'ENCODING_FAILED')) throw error;
                     // Some devices can encode H.264 but lack a source decoder

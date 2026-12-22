@@ -131,7 +131,7 @@ export interface IConfig {
     'streaming': {
         'defaultTargetLanguageCode': string,
         encodingConcurrency?: number;
-        encoderMode?: 'segment' | 'window';
+        encoderMode?: 'adaptive' | 'segment' | 'window';
         maxQueue?: number;
         cacheBytes?: number;
         cacheDirectory?: string;

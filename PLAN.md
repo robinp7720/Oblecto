@@ -40,7 +40,7 @@ Status of the feature tracks this file used to plan in detail, as of 13 December
 ## Next
 
 - **HDR transcoding.** Validate [early resizing](docs/STREAMING.md#testing-hdr-downscaling) and GPU paths on representative HDR displays and drivers. Check highlights, motion, subtitle rendering and sustained speed during simultaneous playback.
-- **Sequential playback rollout.** [Fixed-quality trials](docs/STREAMING.md#fixed-quality-transcoding) show the largest benefit for long intervals between keyframes on 4K HDR input. Test starting with a single segment and switching to windows on consecutive requests at the same quality. Measure startup, stalls, wasted work after switches and queue delays for other viewers. Keep window mode opt-in until [performance acceptance](docs/STREAMING.md#performance-acceptance) passes.
+- **Sequential playback rollout.** [Fixed-quality trials](docs/STREAMING.md#fixed-quality-transcoding) show the largest benefit for long intervals between keyframes on 4K HDR input. Validate the new `adaptive` mode on representative media and clients. Measure startup, stalls, wasted work after switches and queue delays for other viewers. Keep sequential modes opt-in until [performance acceptance](docs/STREAMING.md#performance-acceptance) passes.
 
 - **Favourites for other media in the native app.** Movie, series and episode favourites and movie/series watchlists are available. Seasons, people and collections still need native favourite controls.
 - **Editing metadata by hand, and bulk actions.** Only artwork can be replaced today.
@@ -54,6 +54,8 @@ Status of the feature tracks this file used to plan in detail, as of 13 December
 - **Jellyfin.** QuickConnect, device and session lists, remote control of Jellyfin apps, creating and deleting users, library folder management, and creating collections and playlists. See `src/lib/embyEmulation/PLAN.md` for the full list.
 
 ## Change log
+
+- 2026-12-22 Added adaptive HLS production, prepared Auto video copy with player recovery, GPU tone mapping and device checks, cancellation of stale prefetch and priority for low buffers.
 
 - 2026-12-22 Compared software transcoding modes at fixed resolution and added a reproducible [transcoding benchmark](docs/STREAMING.md#fixed-quality-transcoding).
 

@@ -53,6 +53,9 @@ describe('Settings persistence', () => {
     });
     it('rejects malformed and invalid fields without accepting partial image widths', () => {
         assert.ok(validateSettings(null).settings);
+        for (const encoderMode of ['adaptive', 'segment', 'window'])
+            assert.deepEqual(validateSettings({ streaming: { encoderMode } }), {});
+        assert.ok(validateSettings({ streaming: { encoderMode: 'unknown' } })['streaming.encoderMode']);
         assert.ok(validateSettings({ artwork: { poster: { small: 0, medium: 20, large: 30 } } })['artwork.poster.small']);
         assert.ok(validateSettings({ artwork: { poster: { small: 10 } } })['artwork.poster.large']);
         assert.ok(validateSettings({ federation: { dataPort: 70000 } })['federation.dataPort']);

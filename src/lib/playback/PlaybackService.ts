@@ -111,7 +111,7 @@ export class PlaybackService {
                     500
                 );
         }
-        if (config?.encoderMode !== undefined && !['segment', 'window'].includes(config.encoderMode))
+        if (config?.encoderMode !== undefined && !['adaptive', 'segment', 'window'].includes(config.encoderMode))
             throw new PlaybackError('INVALID_CONFIG', 'Invalid playback encoder mode', 500);
         this.scheduler = new Scheduler(
             config?.encodingConcurrency ?? 2,
@@ -136,6 +136,7 @@ export class PlaybackService {
         );
         this.windows = new SegmentWindows(this.cache);
         const encoder = new SegmentEncoder({
+            lifetime: this.lifetime.signal,
             cache: this.cache,
             ffmpeg: () => this.ffmpeg,
             transcoding: () => this.oblecto.config.transcoding,
@@ -381,6 +382,8 @@ export class PlaybackService {
                 s.plan = plan;
                 s.videoEncoder = null;
                 s.encodingSpeed = null;
+                s.delivery.bufferedSeconds = 0;
+                this.scheduler.setUrgent(s.sessionId, false);
                 s.position = Math.min(
                     next.position ?? s.position,
                     s.media.duration
@@ -431,6 +434,9 @@ export class PlaybackService {
         if (data.buffering) s.bufferingReports++;
         if (Number.isFinite(data.bufferedSeconds) && data.bufferedSeconds! >= 0 && data.bufferedSeconds! <= s.media.duration)
             s.delivery.bufferedSeconds = data.bufferedSeconds!;
+        const rate = Number.isFinite(data.playbackRate) && data.playbackRate! > 0 ? data.playbackRate! : 1;
+        this.scheduler.setUrgent(s.sessionId, !s.signal.signal.aborted && !s.paused &&
+            (data.buffering === true || (Number.isFinite(data.bufferedSeconds) && s.delivery.bufferedSeconds / rate <= 2)));
         if (Number.isFinite(data.rebufferDurationMs) && data.rebufferDurationMs! >= s.delivery.rebufferDurationMs && data.rebufferDurationMs! <= 7 * 86400000)
             s.delivery.rebufferDurationMs = data.rebufferDurationMs!;
         if (s.timings.firstPlaybackMs === null && Number.isFinite(data.firstPlaybackMs) && data.firstPlaybackMs! >= 0 && data.firstPlaybackMs! <= 24 * 60 * 60 * 1000) {
@@ -471,6 +477,7 @@ export class PlaybackService {
     async stop(s: PlaybackSession, reason = 'stopped'): Promise<void> {
         if (!this.sessions.delete(s.sessionId)) return;
         s.state = 'ended';
+        this.scheduler.setUrgent(s.sessionId, false);
         s.signal.abort();
         await Promise.allSettled([s.mutation, ...s.operations]);
         if (s.remote) {
@@ -564,7 +571,7 @@ export class PlaybackService {
             );
         s.touch();
         const promise = this.delivery.serve(s, asset, req, res).catch((error) => {
-            if (!s.signal.signal.aborted && !res.destroyed) {
+            if (!s.signal.signal.aborted && !res.destroyed && !(error instanceof PlaybackError && error.code === 'CANCELLED')) {
                 s.failure =
                     error instanceof PlaybackError
                         ? error.code

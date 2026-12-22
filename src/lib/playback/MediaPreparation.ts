@@ -61,7 +61,7 @@ export class MediaPreparation<Source extends PreparationSource> {
         if (stored) {
             if (stored.keyframes) {
                 const timelineKey = this.timelineKey(stored.media, stored.keyframes.videoIndex, key);
-                void this.timelines.get(timelineKey, async () => stored.keyframes!.times);
+                this.timelines.prime(timelineKey, stored.keyframes.times);
             }
             if (this.probes.size >= 128) this.probes.delete(this.probes.keys().next().value!);
             this.probes.set(key, Promise.resolve(stored.media));
@@ -167,26 +167,33 @@ export class MediaPreparation<Source extends PreparationSource> {
         options: PlaybackOptions,
         signal: AbortSignal
     ): Promise<PlaybackPlan> {
-        const plan = planPlayback(
-            media,
-            options,
-            this.dependencies.defaultLanguage()
-        );
-        if (plan.videoOperation === 'copy' && plan.method !== 'direct' && plan.video) {
+        const language = this.dependencies.defaultLanguage();
+        const plan = planPlayback(media, options, language, true);
+        if (plan.method === 'remux' && plan.video) {
+            const adaptive = (): PlaybackPlan => planPlayback(media, {
+                ...options, quality: 'auto', forceHls: true
+            }, language);
             try {
-                const times = await this.keyframeTimeline(media, plan.video.index, signal);
+                let times: number[] | undefined;
+                if (options.quality === 'auto') {
+                    const version = sourceVersion(media.path, await fs.stat(media.path), this.ffprobe);
+                    times = this.timelines.ready(this.timelineKey(media, plan.video.index, version));
+                    if (!times) return adaptive();
+                } else {
+                    times = await this.keyframeTimeline(media, plan.video.index, signal);
+                }
                 plan.boundaries = [0];
                 for (const time of times)
                     if (time - plan.boundaries.at(-1)! >= 3.95)
                         plan.boundaries.push(time);
                 plan.boundaries.push(media.duration);
+                // Widely spaced keyframes can turn a seek into a very large download.
+                if (options.quality === 'auto' &&
+                    plan.boundaries.some((time, i, all) => i > 0 && time - all[i - 1] > 12))
+                    return adaptive();
             } catch (error) {
                 if (signal.aborted) throw error;
-                return planPlayback(
-                    media,
-                    { ...options, quality: 'auto' },
-                    this.dependencies.defaultLanguage()
-                );
+                return adaptive();
             }
         }
         return plan;

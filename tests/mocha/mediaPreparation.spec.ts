@@ -58,6 +58,40 @@ describe('Playback preparation boundary', () => {
         assert.equal(calls, 2);
     });
 
+    it('only uses completed, current keyframes for Auto copy and never waits on analysis', async () => {
+        let calls = 0;
+        const started = Promise.withResolvers<void>();
+        const output = Promise.withResolvers<string>();
+        const preparation = create(() => { calls++; started.resolve(); return output.promise; });
+        const input = { ...media(), container: 'mkv' };
+        const options = { quality: 'auto', capabilities: { directPlayBitrate: 5000000 } } as const;
+        const prepare = () => preparation.prepare(input, options, lifetime.signal);
+        assert.equal((await prepare()).method, 'transcode');
+        assert.equal(calls, 0);
+        const scan = preparation.prepare(input, {}, lifetime.signal);
+        await started.promise;
+        try {
+            assert.equal((await prepare()).method, 'transcode');
+        } finally { output.resolve(frames([0, 4, 8])); }
+        await scan;
+        const copy = await prepare();
+        assert.equal(copy.method, 'remux');
+        assert.deepEqual(copy.boundaries, [0, 4, 8, 12]);
+        assert.equal((await preparation.prepare(input, { ...options, forceHls: true }, lifetime.signal)).method, 'transcode');
+        await fs.appendFile(source.path!, 'change');
+        assert.equal((await prepare()).method, 'transcode');
+        assert.equal(calls, 1);
+    });
+
+    it('keeps Auto adaptive for sparse keyframes', async () => {
+        const preparation = create(async () => frames([0, 15]));
+        const input = { ...media(), container: 'mkv', duration: 30 };
+        await preparation.prepare(input, {}, lifetime.signal);
+        const plan = await preparation.prepare(input, { quality: 'auto', capabilities: { directPlayBitrate: 5000000 } }, lifetime.signal);
+        assert.equal(plan.method, 'transcode');
+        assert.equal(plan.boundaries[1], 2);
+    });
+
     it('lets one viewer cancel a shared keyframe scan while another finishes remux preparation', async () => {
         const started = Promise.withResolvers<void>();
         const output = Promise.withResolvers<string>();

@@ -17,12 +17,17 @@ export interface DeliveryDependencies {
     windows: SegmentWindows;
     encoder: Pick<SegmentEncoder, 'segment'>;
     ffmpeg(): string;
-    encoderMode(): 'segment' | 'window' | undefined;
+    encoderMode(): 'adaptive' | 'segment' | 'window' | undefined;
     trickplaySheet(file: File, index: number): string | null | undefined;
 }
 
 /** Asset formatting and delivery. The service validates revisions and tracks active requests. */
 export class AssetDelivery {
+    private readonly requests = new WeakMap<PlaybackSession, {
+        scope: string;
+        index: number;
+        prefetch: Map<number, AbortController>;
+    }>();
     constructor(private readonly dependencies: DeliveryDependencies) {}
     private get ffmpeg(): string { return this.dependencies.ffmpeg(); }
     async serveTrickplay(
@@ -198,34 +203,68 @@ export class AssetDelivery {
                 404
             );
         const index = Number(segment[2]);
-        const revision = s.revision;
-        this.dependencies.scheduler.promote(s.sessionId, `${s.sessionId}/${revision}/${segment[1]}/${index}`);
-        const track = (operation: Promise<void>) => {
+        const owner = s.sessionId;
+        const scope = `${owner}/${s.revision}/${segment[1]}`;
+        const lifetime = s.signal.signal;
+        const mode = this.dependencies.encoderMode() ?? 'segment';
+        const video = trackOperations(plan).video === 'encode';
+        const previous = this.requests.get(s);
+        const same = previous?.scope === scope;
+        const consecutive = same && previous.index + 1 === index;
+        const restart = !same || (!consecutive && previous.index !== index);
+        // Once requested, a prefetched segment belongs to the viewer. A later
+        // change of rendition must not cancel a shared in-flight demand job.
+        if (same) previous.prefetch.delete(index);
+        if (restart) {
+            for (const controller of previous?.prefetch.values() ?? []) controller.abort();
+            this.dependencies.windows.cancel(owner);
+        }
+        const state = {
+            scope, index, prefetch: restart ? new Map<number, AbortController>() : previous.prefetch
+        };
+        this.requests.set(s, state);
+        this.dependencies.scheduler.promote(owner, `${scope}/${index}`);
+        const track = (operation: Promise<void>): void => {
             s.operations.add(operation);
             void operation.finally(() => s.operations.delete(operation)).catch(() => {});
         };
-        const acquire = (n: number, priority = 0) => {
-            const scope = `${s.sessionId}/${revision}/${segment[1]}`;
+        const single = (n: number, controller?: AbortController): ReturnType<SegmentCache['acquire']> => {
             const queuedAt = performance.now();
-            const encode = (directory: string, first: number, end: number, signal: AbortSignal) =>
-                this.dependencies.scheduler.submit(s.sessionId, signal, () => {
-                    s.delivery.queueWaitMs = performance.now() - queuedAt;
-                    return this.dependencies.encoder.segment(s, segment[1], first, directory, end, signal, true);
-                }, priority);
-            if (this.dependencies.encoderMode() === 'window' && trackOperations(s.plan).video === 'encode')
-                return this.dependencies.windows.acquire(s.sessionId, scope, n, plan.boundaries.length - 1, s.signal.signal, encode, track);
+            const signal = controller ? AbortSignal.any([lifetime, controller.signal]) : lifetime;
             return this.dependencies.cache.acquire(`${scope}/${n}`, file =>
-                this.dependencies.scheduler.submit(s.sessionId, s.signal.signal, () => {
+                this.dependencies.scheduler.submit(owner, signal, () => {
                     s.delivery.queueWaitMs = performance.now() - queuedAt;
-                    return this.dependencies.encoder.segment(s, segment[1], n, file);
-                }, priority, `${scope}/${n}`));
+                    return this.dependencies.encoder.segment(s, segment[1], n, file, n + 1, signal);
+                }, controller && state.prefetch.has(n) ? 1 : 0, `${scope}/${n}`));
         };
-        const lease = await acquire(index);
-        // Encode ahead during transfer; slow clients no longer serialize these two costs.
-        if (this.dependencies.encoderMode() !== 'window' || trackOperations(s.plan).video !== 'encode') {
+        const acquire = (): ReturnType<SegmentCache['acquire']> => {
+            if (!video || mode === 'segment' || (mode === 'adaptive' && !consecutive))
+                return single(index);
+            const queuedAt = performance.now();
+            return this.dependencies.windows.acquire(owner, scope, index, plan.boundaries.length - 1, lifetime,
+                (directory, first, end, signal) =>
+                    this.dependencies.scheduler.submit(owner, signal, () => {
+                        s.delivery.queueWaitMs = performance.now() - queuedAt;
+                        return this.dependencies.encoder.segment(s, segment[1], first, directory, end, signal, true);
+                    }), track);
+        };
+        const lease = await acquire().catch((error: unknown) => {
+            // Rapid switch-backs can still see the cancelled producer's cache
+            // reservation. Retry only live demand, never a terminated revision.
+            if (error instanceof PlaybackError && error.code === 'CANCELLED' && !lifetime.aborted && !res.destroyed)
+                return single(index);
+            throw error;
+        });
+        // The adaptive producer waits for evidence of sequential playback.
+        // Remux and explicit segment mode can still encode ahead during transfer.
+        if ((!video || mode === 'segment') && this.requests.get(s) === state) {
             for (let ahead = 1; ahead <= 2; ahead++) {
-                if (index + ahead >= plan.boundaries.length - 1 || this.dependencies.scheduler.queued > 0 || s.signal.signal.aborted) break;
-                track(acquire(index + ahead, 1).then(l => l.release()).catch(() => {}));
+                const n = index + ahead;
+                if (n >= plan.boundaries.length - 1 || this.dependencies.scheduler.queued > 0 || lifetime.aborted) break;
+                if (state.prefetch.has(n)) continue;
+                const controller = new AbortController();
+                state.prefetch.set(n, controller);
+                track(single(n, controller).then(l => l.release()).catch(() => {}).finally(() => state.prefetch.delete(n)));
             }
         }
         try {

@@ -28,7 +28,8 @@ export const LADDER = [
 export function planPlayback(
     media: Media,
     options: PlaybackOptions,
-    language = 'eng'
+    language = 'eng',
+    allowAutoRemux = false
 ): PlaybackPlan {
     const c = options.capabilities ?? {};
     const video =
@@ -141,11 +142,17 @@ export function planPlayback(
         (!adaptive || autoDirect) &&
         !options.forceHls &&
         (c.containers ?? ['mp4', 'm4v']).includes(media.container);
+    // Account for AAC conversion and TS overhead even if the original audio is very small.
+    const remuxRate = sourceBitrate + (audio && (!audioOK || audio.codec_name !== 'aac') ? 128000 : 0);
+    const autoRemux = allowAutoRemux && autoDirect && options.forceHls !== true &&
+        video?.codec_name === 'h264' && !hdr && bitDepth === 8 &&
+        (!audio || ((c.audioCodecs ?? ['aac']).includes('aac') && (c.maxAudioChannels ?? 2) >= 2)) &&
+        Math.ceil(remuxRate * 1.1) <= Math.min(c.directPlayBitrate ?? 0, options.maxBitrate ?? Infinity);
     const method = direct
         ? 'direct'
         : videoOK &&
             !burnSubtitles &&
-            !adaptive &&
+            (!adaptive || autoRemux) &&
             (!video || video.codec_name === 'h264')
           ? 'remux'
           : 'transcode';
@@ -183,7 +190,7 @@ export function planPlayback(
             {
                 id: 'source',
                 height: video?.height ?? 0,
-                bitrate: Math.ceil((media.size * 8) / media.duration)
+                bitrate: method === 'remux' ? remuxRate : sourceBitrate
             }
         ];
     const boundaries: number[] = [];
@@ -197,7 +204,7 @@ export function planPlayback(
             ? 'Original is compatible'
             : burnSubtitles
               ? 'Subtitle rendering required'
-              : adaptive
+              : adaptive && method !== 'remux'
                 ? 'Adaptive quality requested'
                 : method === 'remux'
                   ? audioOperation === 'encode' ? 'Audio conversion required; video copied' : 'Container or track selection requires remuxing'

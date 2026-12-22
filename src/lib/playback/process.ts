@@ -97,6 +97,13 @@ export class Scheduler {
     active = 0;
     private jobs: Job[] = [];
     private lastOwner = '';
+    private urgent = new Set<string>();
+    private urgentRuns = 0;
+    /** Reports can arrive while a segment is already waiting in the queue. */
+    setUrgent(owner: string, urgent: boolean): void {
+        if (urgent) this.urgent.add(owner);
+        else this.urgent.delete(owner);
+    }
     private running = new Set<Promise<unknown>>();
     constructor(
         readonly concurrency = 2,
@@ -163,8 +170,15 @@ export class Scheduler {
             const priority = Math.min(...this.jobs.map(job => job.priority));
             // Leave capacity available for demand while one background job runs.
             if (priority > 0 && this.active >= Math.max(1, this.concurrency - 1)) break;
-            let index = this.jobs.findIndex(j => j.priority === priority && j.owner !== this.lastOwner);
-            if (index < 0) index = this.jobs.findIndex(j => j.priority === priority);
+            // Prefer a draining buffer for at most two consecutive turns when
+            // other demand exists. Background prefetch never inherits urgency.
+            const candidates = this.jobs.filter(j => j.priority === priority);
+            const urgent = priority === 0 ? candidates.filter(j => this.urgent.has(j.owner)) : [];
+            const regular = candidates.filter(j => !this.urgent.has(j.owner));
+            const favorUrgent = urgent.length > 0 && (this.urgentRuns < 2 || !regular.length);
+            const pool = favorUrgent ? urgent : urgent.length ? regular : candidates;
+            this.urgentRuns = favorUrgent && regular.length ? this.urgentRuns + 1 : 0;
+            const index = this.jobs.indexOf(pool.find(j => j.owner !== this.lastOwner) ?? pool[0]);
             const job = this.jobs.splice(Math.max(index, 0), 1)[0];
             job.signal.removeEventListener('abort', job.abort);
             this.lastOwner = job.owner;

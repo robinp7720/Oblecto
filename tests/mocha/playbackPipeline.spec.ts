@@ -91,6 +91,22 @@ describe('Playback pipeline resource ownership', () => {
         await Promise.all([active, old, requested, other]);
         assert.deepEqual(order, ['requested', 'other', 'old']);
     });
+    it('prioritizes low buffers while reserving turns for regular demand and keeping speculative work last', async () => {
+        const scheduler = new Scheduler(1);
+        const signal = new AbortController().signal;
+        const gate = Promise.withResolvers<void>();
+        const order: string[] = [];
+        const blocker = scheduler.submit('blocker', signal, () => gate.promise);
+        const jobs = ['buffered', 'empty', 'empty', 'empty', 'prefetch'].map(owner =>
+            scheduler.submit(owner, signal, async () => { order.push(owner); }, owner === 'prefetch' ? 1 : 0));
+        scheduler.setUrgent('prefetch', true);
+        scheduler.setUrgent('buffered', true);
+        scheduler.setUrgent('empty', true);
+        scheduler.setUrgent('buffered', false);
+        gate.resolve();
+        await Promise.all([blocker, ...jobs]);
+        assert.deepEqual(order, ['empty', 'empty', 'buffered', 'empty', 'prefetch']);
+    });
     it('schedules demand ahead of prefetch and keeps a slot available for new viewers', async () => {
         const scheduler = new Scheduler(2);
         const signal = new AbortController().signal;

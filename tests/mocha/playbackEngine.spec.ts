@@ -81,6 +81,23 @@ describe('Playback planner and validation', () => {
             assert.throws(() => validateOptions({ capabilities: { directPlayBitrate } } as never), PlaybackError);
         }
     });
+    it('budgets Auto video copy including AAC conversion and honors client constraints', () => {
+        const options = { quality: 'auto', capabilities: { directPlayBitrate: 1000000 }, audioStreamIndex: 2 } as const;
+        const copy = planPlayback(media, options, 'eng', true);
+        assert.equal(copy.method, 'remux');
+        assert.equal(copy.audioOperation, 'encode');
+        assert.equal(copy.videoOperation, 'copy');
+        assert.match(copy.reason, /Audio conversion/);
+        const peak = renditionBandwidth(copy, copy.renditions[0].bitrate).peak;
+        assert.ok(peak > 800000);
+        for (const extra of [
+            { maxBitrate: peak - 1 }, { forceHls: true }, { subtitleStreamIndex: 4 },
+            { capabilities: { directPlayBitrate: peak - 1 } },
+            { capabilities: { directPlayBitrate: 1000000, maxHeight: 480 } },
+            { capabilities: { directPlayBitrate: 1000000, videoCodecs: [] } }
+        ]) assert.equal(planPlayback(media, { ...options, ...extra }, 'eng', true).method, 'transcode');
+        assert.equal(planPlayback(media, { ...options, quality: 360 }, 'eng', true).method, 'transcode');
+    });
     it('bounds the peak TS rate including overhead even below the lowest rendition', () => {
         for (const maxBitrate of [200000, 300000, 500000, 570801, 1800000]) {
             const plan = planPlayback(media, { quality: 'auto', maxBitrate });
@@ -186,7 +203,7 @@ describe('Real FFmpeg playback delivery', function () {
         root = await fs.mkdtemp(path.join(os.tmpdir(), 'oblecto-fixture-'));
         await fs.writeFile(path.join(root, 'subs.srt'), '1\n00:00:05,000 --> 00:00:07,000\nSubtitle after seek\n');
         await run('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=640x480:rate=30', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-i', path.join(root, 'subs.srt'), '-t', '12', '-map', '0:v', '-map', '1:a', '-map', '2:s', '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '2', '-g', '120', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-c:s', 'mov_text', path.join(root, 'fixture.mp4')]);
-        service = new PlaybackService({ config: { ffmpeg: {}, streaming: { cacheDirectory: path.join(root, 'cache') }, transcoding: {} } } as unknown as Oblecto);
+        service = new PlaybackService({ config: { ffmpeg: {}, streaming: { encoderMode: 'adaptive', cacheDirectory: path.join(root, 'cache') }, transcoding: {} } } as unknown as Oblecto);
         file = { id: 1, path: path.join(root, 'fixture.mp4'), host: 'local', extension: 'mp4' } as File;
         const app = express();
         app.get('/:id/:revision/:asset', async (req, res) => {
@@ -319,7 +336,8 @@ describe('Real FFmpeg playback delivery', function () {
             transcoding: () => ({ hardwareAcceleration: true, hardwareAccelerator }),
             vaapiDevice: () => '/dev/dri/renderD129',
             run: (_binary, args) => {
-                if (args.includes('-encoders')) return Promise.resolve(codec);
+                if (args.includes('-frames:v')) return Promise.resolve(codec);
+                if (args.includes('-filters')) return Promise.resolve('');
                 calls.push(args);
                 if (calls.length === 2) return Promise.reject(new PlaybackError('ENCODING_FAILED', 'unsupported GPU filter', 503));
                 return Promise.resolve('');
@@ -347,6 +365,67 @@ describe('Real FFmpeg playback delivery', function () {
             assert.equal(session.videoEncoder, codec);
         } finally { await service.stop(session); }
     });
+    it('shares a failed device smoke test and skips opening media with an unavailable GPU', async () => {
+        let probes = 0;
+        const selected: string[] = [];
+        const encoder = new SegmentEncoder({
+            cache: service.cache, ffmpeg: () => 'ffmpeg', vaapiDevice: () => '/dev/dri/renderD129',
+            transcoding: () => ({ hardwareAcceleration: true, hardwareAccelerator: 'vaapi' }),
+            run: async (_binary, args) => {
+                if (args.includes('-frames:v')) {
+                    probes++;
+                    assert.ok(args.includes('/dev/dri/renderD129'));
+                    assert.ok(args.includes('h264_vaapi'));
+                    throw new PlaybackError('ENCODING_FAILED', 'no device');
+                }
+                selected.push(args[args.indexOf('-c:v') + 1]);
+                return '';
+            }
+        });
+        const session = await service.create(file, 'alice', null, { quality: 240, subtitleMode: 'off' });
+        try {
+            await Promise.all([0, 1].map(n => encoder.segment(session, '240', n, 'unused')));
+            assert.equal(probes, 1);
+            assert.deepEqual(selected, ['libx264', 'libx264']);
+        } finally { await service.stop(session); }
+    });
+    it('tries GPU HDR filters in order and keeps CUDA decoding after filter failures', async () => {
+        const filters: string[] = [];
+        let probes = 0;
+        let failure = false;
+        const encoder = new SegmentEncoder({
+            cache: service.cache, ffmpeg: () => 'ffmpeg', vaapiDevice: () => undefined,
+            transcoding: () => ({ hardwareAcceleration: true, hardwareAccelerator: 'cuda' }),
+            run: async (_binary, args) => {
+                if (args.includes('-frames:v')) return 'h264_nvenc';
+                if (args.includes('-filters')) { probes++; return 'tonemap_cuda tonemap_opencl'; }
+                const graph = args[args.indexOf('-vf') + 1];
+                filters.push(graph);
+                assert.ok(args.includes('-hwaccel') && args.includes('h264_nvenc'));
+                if (graph.includes('tonemap_opencl')) assert.ok(args.includes('opencl=ocl:,device_type=gpu'));
+                if (failure && graph.includes('tonemap_')) throw new PlaybackError('ENCODING_FAILED', 'unsupported');
+                return '';
+            }
+        });
+        const session = await service.create(file, 'alice', null, { quality: 240, subtitleMode: 'off' });
+        try {
+            session.plan.hdr = true;
+            session.plan.video = { ...session.plan.video!, codec_name: 'hevc', color_transfer: 'smpte2084', pix_fmt: 'yuv420p10le' };
+            await encoder.segment(session, '240', 0, 'unused');
+            assert.match(filters[0], /scale_cuda=.*tonemap_cuda=/);
+            assert.ok(!filters[0].includes('hwdownload'));
+            assert.match(session.videoEncoder!, /tonemap_cuda/);
+            failure = true;
+            await encoder.segment(session, '240', 1, 'unused');
+            await encoder.segment(session, '240', 2, 'unused');
+            assert.equal(probes, 1);
+            assert.equal(filters.length, 5);
+            assert.match(filters[2], /scale_cuda=.*hwdownload.*hwupload,tonemap_opencl=.*hwdownload/);
+            assert.match(filters[3], /hwdownload.*zscale.*tonemap=/);
+            assert.equal(filters[4], filters[3]);
+            assert.equal(session.videoEncoder, 'cuda + software tone map + h264_nvenc');
+        } finally { await service.stop(session); }
+    });
     it('falls back to software after GPU decode and encode fail and remembers the failure', async () => {
         const selected: string[] = [];
         const encoder = new SegmentEncoder({
@@ -355,7 +434,7 @@ describe('Real FFmpeg playback delivery', function () {
             transcoding: () => ({ hardwareAcceleration: true, hardwareAccelerator: 'cuda' }),
             vaapiDevice: () => undefined,
             run: (binary, args, signal, timeout) => {
-                if (args.includes('-encoders')) return Promise.resolve('h264_nvenc');
+                if (args.includes('-frames:v')) return Promise.resolve('h264_nvenc');
                 const codec = args[args.indexOf('-c:v') + 1];
                 selected.push(codec);
                 return run(binary, args.map(arg => arg === 'h264_nvenc' ? 'oblecto_missing_encoder' : arg), signal, timeout);
@@ -396,7 +475,11 @@ describe('Real FFmpeg playback delivery', function () {
     it('copies compatible video while converting surround audio to AAC', async () => {
         const source = path.join(root, 'surround.mkv');
         await run('ffmpeg', ['-v', 'error', '-y', '-i', file.path!, '-map', '0:v', '-map', '0:a', '-c:v', 'copy', '-c:a', 'ac3', '-ac', '6', source]);
-        const session = await service.create({ ...file, id: 9, path: source, extension: 'mkv' } as File, 'alice', null, { subtitleMode: 'off' });
+        const surround = { ...file, id: 9, path: source, extension: 'mkv', async update(changes: object) { Object.assign(this, changes); return this; } } as File;
+        await service.analyseFile(surround);
+        const session = await service.create(surround, 'alice', null, {
+            quality: 'auto', capabilities: { directPlayBitrate: 50000000 }, subtitleMode: 'off'
+        });
         try {
             assert.equal(session.plan.videoOperation, 'copy');
             assert.equal(session.plan.audioOperation, 'encode');
@@ -414,6 +497,72 @@ describe('Real FFmpeg playback delivery', function () {
             await run('ffmpeg', ['-v', 'error', '-y', '-ss', '4', '-i', source, '-t', '4', '-map', '0:v', '-c', 'copy', reference]);
             assert.equal(await videoHash(output), await videoHash(reference));
         } finally { await service.stop(session); }
+    });
+    it('cancels stale segment prefetch on a quality change without cancelling the session', async () => {
+        const streaming = service.oblecto.config.streaming;
+        const before = streaming.encoderMode;
+        streaming.encoderMode = 'segment';
+        const session = await service.create(file, 'alice', null, { quality: 'auto', subtitleMode: 'off' });
+        const submit = service.scheduler.submit.bind(service.scheduler);
+        const speculative: AbortSignal[] = [];
+        service.scheduler.submit = (owner, signal, task, priority, key) => {
+            if (owner === session.sessionId && priority === 1 && key?.includes('/240/')) {
+                speculative.push(signal);
+                return submit(owner, signal, () => new Promise((_resolve, reject) => {
+                    signal.addEventListener('abort', () => reject(new PlaybackError('CANCELLED', 'cancelled', 499)), { once: true });
+                }), priority, key);
+            }
+            return submit(owner, signal, task, priority, key);
+        };
+        try {
+            for (const asset of ['240-0', '360-1']) {
+                const response = await fetch(`${base}/${session.sessionId}/1/${asset}.ts`);
+                assert.equal(response.status, 200);
+                await response.arrayBuffer();
+            }
+            assert.equal(speculative.length, 2);
+            assert.ok(speculative.every(signal => signal.aborted));
+            assert.equal(session.signal.signal.aborted, false);
+            assert.equal(session.failure, null);
+        } finally {
+            service.scheduler.submit = submit;
+            streaming.encoderMode = before;
+            await service.stop(session);
+        }
+    });
+    it('starts adaptive playback with one segment and batches consecutive demand until switching or seeking', async () => {
+        const session = await service.create(file, 'alice', null, { quality: 'auto', subtitleMode: 'off' });
+        const submit = service.scheduler.submit.bind(service.scheduler);
+        let jobs = 0;
+        service.scheduler.submit = (owner, ...args) => {
+            if (owner === session.sessionId) jobs++;
+            return submit(owner, ...args);
+        };
+        const get = async (asset: string) => {
+            const response = await fetch(`${base}/${session.sessionId}/1/${asset}.ts`);
+            assert.equal(response.status, 200);
+            assert.ok((await response.arrayBuffer()).byteLength > 0);
+        };
+        try {
+            await get('240-0');
+            await Promise.allSettled(session.operations);
+            assert.equal(jobs, 1);
+            await Promise.all([get('240-1'), get('240-1')]);
+            await get('240-2');
+            assert.equal(jobs, 2);
+            await get('360-3');
+            await Promise.allSettled(session.operations);
+            assert.equal(jobs, 3);
+            await get('360-0');
+            await Promise.allSettled(session.operations);
+            assert.equal(jobs, 4);
+            await get('360-1');
+            await get('360-2');
+            assert.equal(jobs, 5);
+        } finally {
+            service.scheduler.submit = submit;
+            await service.stop(session);
+        }
     });
     it('publishes sequential two-second segments with one bounded encoding job', async () => {
         const sequential = new PlaybackService({ config: { ffmpeg: {}, streaming: { encoderMode: 'window', cacheDirectory: path.join(root, 'window-cache') }, transcoding: {} } } as unknown as Oblecto);
@@ -480,7 +629,9 @@ describe('Real FFmpeg playback delivery', function () {
         const submit = restarted.scheduler.submit.bind(restarted.scheduler);
         restarted.scheduler.submit = (owner, signal, task, priority) => { probes++; return submit(owner, signal, task, priority); };
         try {
-            const session = await restarted.create(prepared, 'alice', null, { forceHls: true, subtitleMode: 'off' });
+            const session = await restarted.create(prepared, 'alice', null, {
+                quality: 'auto', capabilities: { directPlayBitrate: 50000000, containers: [] }, subtitleMode: 'off'
+            });
             assert.equal(session.plan.method, 'remux'); assert.equal(probes, 0);
             await restarted.stop(session);
             await fs.utimes(source, new Date(), new Date(Date.now() + 5000));

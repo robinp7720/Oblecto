@@ -1,4 +1,4 @@
-// Fixed-quality software transcodes, independent of HTTP, browser buffering and library data.
+// Fixed-quality transcodes, independent of HTTP, browser buffering and library data.
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { mkdtemp, rm, stat } from 'node:fs/promises'
@@ -7,6 +7,7 @@ import path from 'node:path'
 import { parseArgs, promisify } from 'node:util'
 import { SegmentCache } from '../src/lib/playback/cache.ts'
 import { planPlayback } from '../src/lib/playback/planner.ts'
+import { run } from '../src/lib/playback/process.ts'
 import { SegmentEncoder } from '../src/lib/playback/SegmentEncoder.ts'
 import { SegmentWindows } from '../src/lib/playback/windows.ts'
 
@@ -16,6 +17,8 @@ const { values } = parseArgs({ options: {
   gop: { type: 'string', default: '10' },
   height: { type: 'string', default: '720' },
   threads: { type: 'string' },
+  hardware: { type: 'string' },
+  device: { type: 'string' },
   hdr: { type: 'boolean', default: false }
 } })
 const runs = Number(values.runs)
@@ -27,6 +30,9 @@ assert(Number.isInteger(gop) && gop >= 1 && gop <= 24, 'Use 1–24 seconds betwe
 assert([240, 360, 480, 720, 1080].includes(height), 'Choose a height on the HLS ladder.')
 assert(threads === undefined || (Number.isInteger(threads) && threads >= 0 && threads <= 64),
   'Use 0 for automatic thread selection or 1–64 encoder threads.')
+assert(values.hardware === undefined || ['cuda', 'vaapi'].includes(values.hardware), 'Use cuda or vaapi.')
+assert(!values.device || values.hardware === 'vaapi', 'Use --device with --hardware vaapi.')
+assert(!values.hardware || threads === undefined, 'Use --threads for software encoding only.')
 const duration = 24
 const root = await mkdtemp(path.join(os.tmpdir(), 'oblecto-transcode-'))
 
@@ -72,12 +78,20 @@ async function measure(media, mode) {
   const readyMs = []
   let jobs = 0
   let windowEnd = 0
+  const encoders = new Set()
   const cpuTimes = []
   const encoder = new SegmentEncoder({
     cache,
     ffmpeg: () => 'ffmpeg',
-    transcoding: () => ({ hardwareAcceleration: false }),
+    transcoding: () => ({ hardwareAcceleration: !!values.hardware, hardwareAccelerator: values.hardware }),
+    vaapiDevice: () => values.device,
     run: async (binary, args, signal, timeout) => {
+      // Preserve production errors and fallback on device failures. CPU
+      // statistics from a failed attempt would be incomplete.
+      if (values.hardware) {
+        if (args.includes('-c:v') && !args.includes('-frames:v')) jobs++
+        return run(binary, args, signal, timeout)
+      }
       jobs++
       if (threads !== undefined) {
         const codec = args.indexOf('libx264')
@@ -99,7 +113,7 @@ async function measure(media, mode) {
     const start = performance.now()
     for (let n = 0; n < count; n++) {
       // One viewer consumes each segment as soon as it is published. Only one encoder runs at a time.
-      const lease = mode === 'segment'
+      const lease = mode === 'segment' || (mode === 'adaptive' && n === 0)
         ? await cache.acquire('viewer/' + n, file => encoder.segment(session, id, n, file))
         : await windows.acquire('viewer', 'viewer', n, count, session.signal.signal,
           (dir, first, end, signal) => {
@@ -112,15 +126,16 @@ async function measure(media, mode) {
       // FFmpeg can rename the last file before it writes its CPU report. Let it exit
       // before requesting a new window, which otherwise cancels the previous producer.
       if (n + 1 === windowEnd) await operations.at(-1)
+      if (session.videoEncoder) encoders.add(session.videoEncoder)
     }
     await Promise.all(operations)
-    assert.equal(cpuTimes.length, jobs, 'Incomplete FFmpeg CPU measurements')
+    if (!values.hardware) assert.equal(cpuTimes.length, jobs, 'Incomplete FFmpeg CPU measurements')
     const cpuSeconds = cpuTimes.reduce((total, seconds) => total + seconds, 0)
     const elapsedMs = readyMs.at(-1)
     for (const [n, lease] of leases.entries()) await verify(lease.path, plan.boundaries[n])
     return {
       mode, jobs, firstMs: readyMs[0], elapsedMs, speed: +(duration * 1000 / elapsedMs).toFixed(2),
-      cpuSeconds: +cpuSeconds.toFixed(3), bytes: cache.bytes, readyMs
+      cpuSeconds: values.hardware ? null : +cpuSeconds.toFixed(3), encoders: [...encoders], bytes: cache.bytes, readyMs
     }
   } finally {
     session.signal.abort()
@@ -133,6 +148,7 @@ async function measure(media, mode) {
 function medians(rows) {
   const summary = {}
   for (const key of ['firstMs', 'elapsedMs', 'speed', 'cpuSeconds', 'bytes']) {
+    if (rows[0][key] === null) continue
     const sorted = rows.map(row => row[key]).sort((a, b) => a - b)
     const mid = Math.floor(sorted.length / 2)
     summary[key] = sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
@@ -144,17 +160,19 @@ try {
   const { stdout } = await exec('ffmpeg', ['-version'])
   console.log(JSON.stringify({ ffmpeg: stdout.split('\n')[0], cpu: os.cpus()[0]?.model, runs, duration,
     source: values.hdr ? '2160p24 HEVC Main 10 PQ' : '1080p24 H.264 SDR', gopSeconds: gop, height,
-    encoderThreads: threads ?? 'production' }))
+    hardware: values.hardware ?? 'off', encoderThreads: threads ?? 'production' }))
   const media = await fixture()
-  const rows = { segment: [], window: [] }
+  const rows = { segment: [], window: [], adaptive: [] }
   for (let trial = 0; trial < runs; trial++) {
-    for (const mode of trial % 2 ? ['window', 'segment'] : ['segment', 'window']) {
+    const modes = Object.keys(rows)
+    const offset = trial % modes.length
+    for (const mode of [...modes.slice(offset), ...modes.slice(0, offset)]) {
       const row = await measure(media, mode)
       rows[mode].push(row)
       console.log(JSON.stringify({ trial, ...row }))
     }
   }
-  console.log(JSON.stringify({ medians: { segment: medians(rows.segment), window: medians(rows.window) } }))
+  console.log(JSON.stringify({ medians: { segment: medians(rows.segment), window: medians(rows.window), adaptive: medians(rows.adaptive) } }))
 } finally {
   await rm(root, { recursive: true, force: true })
 }

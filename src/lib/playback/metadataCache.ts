@@ -12,23 +12,34 @@ export function waitFor<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 
 /** File-version keys provide freshness; failed loads are retried and recent loads are bounded. */
 export class MetadataCache<T> {
-    private entries = new Map<string, Promise<T>>();
+    private entries = new Map<string, { pending: Promise<T>; result?: T }>();
 
     constructor(private readonly limit = 128) {}
 
-    get(key: string, load: () => Promise<T>): Promise<T> {
-        let value = this.entries.get(key);
+    prime(key: string, result: T): void {
         this.entries.delete(key);
-        if (!value) {
-            value = Promise.resolve().then(load);
-            const pending = value;
-            void value.catch(() => {
-                if (this.entries.get(key) === pending) this.entries.delete(key);
-            });
-        }
-        this.entries.set(key, value);
+        this.entries.set(key, { pending: Promise.resolve(result), result });
         while (this.entries.size > this.limit) this.entries.delete(this.entries.keys().next().value!);
-        return value;
+    }
+
+    /** Auto playback must never wait for an in-progress full-file scan. */
+    ready(key: string): T | undefined {
+        return this.entries.get(key)?.result;
+    }
+
+    get(key: string, load: () => Promise<T>): Promise<T> {
+        let entry = this.entries.get(key);
+        this.entries.delete(key);
+        if (!entry) {
+            const fresh: { pending: Promise<T>; result?: T } = { pending: Promise.resolve().then(load) };
+            void fresh.pending.then(result => { fresh.result = result; }, () => {
+                if (this.entries.get(key) === fresh) this.entries.delete(key);
+            });
+            entry = fresh;
+        }
+        this.entries.set(key, entry);
+        while (this.entries.size > this.limit) this.entries.delete(this.entries.keys().next().value!);
+        return entry.pending;
     }
 }
 

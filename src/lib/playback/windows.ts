@@ -12,6 +12,11 @@ export class SegmentWindows {
     private active = new Map<string, Window>();
     constructor(private cache: SegmentCache) {}
 
+    /** A seek or rendition switch may hit a cached segment and bypass acquire. */
+    cancel(owner: string): void {
+        this.active.get(owner)?.signal.abort();
+    }
+
     acquire(
         owner: string, scope: string, index: number, count: number, signal: AbortSignal,
         generate: (directory: string, start: number, end: number, signal: AbortSignal) => Promise<void>,
@@ -51,6 +56,7 @@ export class SegmentWindows {
                         await previous?.done.catch(() => {});
                         if (controller.signal.aborted) throw new PlaybackError('CANCELLED', 'Playback work cancelled', 499);
                         directory = await fs.mkdtemp(path.join(await this.cache.root, 'window-'));
+                        if (controller.signal.aborted) throw new PlaybackError('CANCELLED', 'Playback work cancelled', 499);
                         // Reserve every publication before encoding starts. Concurrent demand shares it.
                         for (const [n, item] of ready) {
                             const prefill = this.cache.acquire(`${scope}/${n}`, async file => {
@@ -67,9 +73,9 @@ export class SegmentWindows {
                             for (const [n, item] of ready) {
                                 // FFmpeg's temp_file flag renames only closed, complete segments.
                                 const file = path.join(directory, `${n}.ts`);
-                                if (await fs.stat(file).then(() => true, () => false)) item.resolve(file);
+                                if (await fs.stat(file).then(() => true, () => false) && !controller.signal.aborted) item.resolve(file);
                             }
-                            if (finished) break;
+                            if (finished || controller.signal.aborted) break;
                             await delay(25);
                         }
                         await encoding;

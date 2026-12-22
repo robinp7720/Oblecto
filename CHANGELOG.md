@@ -83,6 +83,10 @@ Upgrading from 1.0? The database updates itself at start (migrations 0006 to 001
 
 ### Performance
 
+- Set `streaming.encoderMode` to `adaptive` to encode the first segment independently and batch consecutive requests. Quality switches and seeks cancel stale work. The queue prioritizes viewers running low on buffered video.
+- Auto can copy compatible H.264 into HLS using prepared keyframes when only the container or audio needs changing. The web player switches to adaptive encoding on failures or sustained slow downloads.
+- The server checks hardware encoding with a test frame. CUDA transcodes can use CUDA or OpenCL GPU tone mapping for ten-bit PQ video, with software fallback.
+
 - The [fixed-quality transcoding benchmark](docs/STREAMING.md#fixed-quality-transcoding) measures first-segment latency, sustained speed and FFmpeg CPU time in segment and window modes. It uses synthetic SDR or HDR video and leaves server settings unchanged.
 - Auto can play compatible originals directly when the browser reports enough bandwidth. Adaptive playback waits for a buffer before switching up. More conservative peak estimates and aligned segment timestamps reduce stalls and duplicate requests during quality changes.
 - HDR downscaling now happens before software tone mapping when subtitles do not need burning. Configured NVIDIA and VAAPI devices can decode and scale video. VAAPI can also tone-map ten-bit PQ input. Server status shows the encoder used after fallback.
