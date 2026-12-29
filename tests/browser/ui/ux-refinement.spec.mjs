@@ -129,3 +129,78 @@ test('@desktop @phone four seasons show compact jump links and episode watch con
   expect(box.height).toBeGreaterThanOrEqual(44)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })
+
+test('@desktop @phone Home cycles through unique features and plays the displayed title', async ({ page }) => {
+  const film = { ...movie, movieName: 'Dune: Part Two' }
+  await boot(page, '/', async (route, url) => {
+    if (url.pathname === '/movies/watching') { await reply(route, [olderMovie]); return true }
+    if (url.pathname === '/episodes/next') { await reply(route, [episode]); return true }
+    if (url.pathname === '/movies/list/createdAt') { await reply(route, [olderMovie, film]); return true }
+    return false
+  })
+  const hero = page.locator('.hero')
+  const controls = hero.getByRole('group', { name: 'Featured titles' })
+  await expect(controls.locator('.feature-dot')).toHaveCount(3)
+  await expect(hero.getByRole('heading')).toHaveText(olderMovie.movieName)
+  await controls.getByRole('button', { name: 'Featured title 2 of 3' }).click()
+  await expect(hero.getByRole('heading')).toHaveText(episode.episodeName)
+  await expect(hero.getByRole('link', { name: 'More Info' })).toHaveAttribute('href', /\/episode\/3$/)
+  await page.keyboard.press('ArrowRight')
+  await expect(hero.getByRole('heading', { name: film.movieName })).toBeVisible()
+  await expect(hero.getByRole('link', { name: 'More Info' })).toHaveAttribute('href', /\/movie\/1$/)
+  await page.evaluate(async () => {
+    const { useAppStore } = await import('/src/stores/app.js')
+    useAppStore().playMovie = id => { window.playedMovie = id }
+  })
+  await hero.getByRole('button', { name: 'Play', exact: true }).click()
+  expect(await page.evaluate(() => window.playedMovie)).toBe(film.id)
+  await controls.getByRole('button', { name: 'Featured title 3 of 3' }).press('ArrowRight')
+  await expect(hero.getByRole('heading')).toHaveText(olderMovie.movieName)
+  const shelf = page.getByRole('region', { name: 'Continue Watching Movies', exact: true })
+  await expect(shelf.getByText('80 min left', { exact: true })).toBeVisible()
+  await expect(shelf.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '20')
+})
+
+test('@phone Home swipes between features, fits two movie cards and opens search', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const films = Array.from({ length: 7 }, (_, i) => ({ id: i + 1, movieName: `Film ${i + 1}` }))
+  await boot(page, '/', async (route, url) => {
+    if (url.pathname !== '/movies/list/createdAt') return false
+    await reply(route, films)
+    return true
+  })
+  await expect(page.locator('.feature-dot')).toHaveCount(5)
+  await page.locator('.hero').evaluate(el => {
+    const touch = x => new Touch({ identifier: 1, target: el, clientX: x, clientY: 210 })
+    el.dispatchEvent(new TouchEvent('touchstart', { touches: [touch(300)] }))
+    el.dispatchEvent(new TouchEvent('touchend', { changedTouches: [touch(110)] }))
+  })
+  await expect(page.locator('.hero-title')).toHaveText('Film 2')
+  const track = page.locator('.shelf .track')
+  const bounds = await track.boundingBox()
+  const second = await track.locator('.media-card').nth(1).boundingBox()
+  expect(second.x + second.width).toBeLessThanOrEqual(bounds.x + bounds.width)
+  expect(second.x + second.width).toBeGreaterThan(bounds.x + bounds.width - 6)
+  await page.getByRole('button', { name: 'Open search' }).click()
+  await expect(page.getByRole('searchbox', { name: 'Search all media' })).toBeVisible()
+})
+
+test('@desktop Home respects episode spoiler preferences and falls back to the series artwork', async ({ page }) => {
+  const requests = []
+  await boot(page, '/', async (route, url) => {
+    if (url.pathname === '/api/v1/me') {
+      await reply(route, { id: 1, username: 'viewer', preferences: { episodeSpoilers: 'hide-titles' }, permissions: [] })
+      return true
+    }
+    if (url.pathname === '/episodes/next') {
+      await reply(route, [{ ...episode, overview: 'Secret ending' }])
+      return true
+    }
+    if (route.request().resourceType() === 'image') requests.push(url.pathname)
+    return false
+  })
+  await expect(page.locator('.hero-title')).toHaveText('Episode 4')
+  await expect(page.locator('.hero')).not.toContainText('Secret ending')
+  await expect.poll(() => requests).toContain('/series/8/poster')
+  expect(requests).not.toContain('/episode/3/banner')
+})

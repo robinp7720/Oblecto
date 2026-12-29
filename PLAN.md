@@ -25,6 +25,7 @@ Status of the feature tracks this file used to plan in detail, as of 13 December
 | Focused movie banners with compact actions, a More menu and secondary information below the hero | `Oblecto-Web/src/components/details/MediaDetailHero.vue`, `Oblecto-Web/src/components/details/MovieActionsMenu.vue` |
 | Playback analysis: chapters, seek thumbnails, intro/credit detection and skip controls | `src/lib/analysis/`, `Oblecto-Web/src/components/player/` |
 | Player: volume, audio and subtitle tracks, speed, hotkeys, seek bar, next-episode cards and inactivity confirmation | `Oblecto-Web/src/components/player/`, `Oblecto-Web/src/playback/` |
+| Panorama Home with manual featured-title navigation and responsive resume rows | `Oblecto-Web/src/views/HomeView.vue`, `Oblecto-Web/src/components/media/` |
 | Continue watching | `/movies/watching`, `/episodes/watching`, Jellyfin `/Items/Resume` |
 | Sets: private visibility on every native read, validated creation, creator access | `src/lib/sets/visibility.ts`, `src/submodules/REST/routes/sets.ts`, `tests/mocha/sets.spec.ts` |
 | Accounts: profile, password, avatar, preferences; groups and permissions | `src/submodules/REST/routes/v1/account.ts`, `src/lib/auth/permissions.ts` |

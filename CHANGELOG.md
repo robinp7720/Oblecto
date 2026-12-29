@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Web Home
+
+- Panorama brings full-width artwork and manual navigation for up to five featured library titles. Swipe or choose a dot to switch titles. On desktop, arrows are available as well.
+- Movie and episode cards show playback controls, progress and remaining time when known. Two landscape cards fit side by side on phones. Search opens from the magnifying glass on small screens.
+
 ### Streaming reliability
 
 - Copied H.264 streams trim packets at keyframe boundaries. HLS avoids extra segments for audio padding or late subtitles and budgets for AAC and transport overhead on slow links.
