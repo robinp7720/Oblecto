@@ -86,6 +86,8 @@ export class SegmentCache {
         try {
             await generate(output);
             const { size } = await fs.stat(output);
+            if (!size)
+                throw new PlaybackError('ENCODING_FAILED', 'Encoder produced an empty asset', 503);
             // Admission and eviction must be atomic across concurrent segment completions.
             const publication = this.publication.catch(() => {}).then(async () => {
                 for (const [oldKey, old] of [...this.entries].sort(

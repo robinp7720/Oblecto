@@ -148,6 +148,58 @@ async function play (page, media = EPISODE) {
 }
 
 test.describe('@desktop player', () => {
+  test('forced-only preferences skip ordinary tracks in the preferred language', async ({ page }) => {
+    const episode = structuredClone(EPISODE)
+    episode.Files[0].Streams.splice(3, 1,
+      { index: 3, codec_type: 'subtitle', codec_name: 'ass', tags_language: 'eng', disposition_forced: 0 },
+      { index: 4, codec_type: 'subtitle', codec_name: 'subrip', tags_language: 'eng', disposition_forced: 1 })
+    const sessions = []
+    await boot(page, {
+      sessions, episode,
+      me: account({ preferences: { subtitleLanguage: 'eng', subtitleMode: 'forced' } })
+    })
+    await play(page, episode)
+    expect(sessions[0]).toMatchObject({ subtitleStreamIndex: 4, subtitleMode: 'forced' })
+  })
+
+  test('closing the player saves the last position before deleting the session once', async ({ page }) => {
+    const calls = []
+    page.on('request', request => {
+      if (request.url().endsWith('/progress') && request.method() === 'POST') calls.push(request.postDataJSON().position)
+      if (request.method() === 'DELETE' && request.url().endsWith('/playback/sessions/sess-1')) calls.push('delete')
+    })
+    const errors = await boot(page)
+    await play(page)
+    await page.evaluate(() => document.querySelector('.player-root video').play())
+    await page.waitForFunction(() => document.querySelector('.player-root video').currentTime > 1)
+    await page.getByRole('button', { name: 'Stop playback', exact: true }).click()
+    await expect.poll(() => calls.at(-1)).toBe('delete')
+    expect(calls.at(-2)).toBeGreaterThan(1)
+    expect(calls.filter(call => call === 'delete')).toHaveLength(1)
+    expect(errors).toEqual([])
+  })
+
+  test('an ended session stops heartbeats, expires and reopens for replay', async ({ page }) => {
+    const sessions = []
+    const progress = []
+    await page.clock.install()
+    const errors = await boot(page, { sessions, progress, me: account({ preferences: { autoplayNext: false } }) })
+    await play(page)
+    const stopped = page.waitForRequest(request => request.method() === 'DELETE' && request.url().endsWith('/playback/sessions/sess-1'))
+    await finishEpisode(page)
+    await expect(page.locator('.end-screen')).toBeVisible()
+    await expect.poll(() => progress.at(-1)?.position).toBeCloseTo(60)
+    const count = progress.length
+    await page.clock.runFor(31000)
+    await stopped
+    expect(progress).toHaveLength(count)
+    await page.getByRole('button', { name: 'Watch again', exact: true }).click()
+    await expect.poll(() => sessions.length).toBe(2)
+    expect(sessions[1].position).toBe(0)
+    await page.waitForFunction(() => document.querySelector('.player-root video').currentTime > 0.1)
+    expect(errors).toEqual([])
+  })
+
   test('mouse movement reveals the progress bar and keeps controls visible until idle', async ({ page }) => {
     const errors = await boot(page)
     await play(page)

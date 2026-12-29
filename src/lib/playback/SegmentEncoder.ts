@@ -66,7 +66,10 @@ export class SegmentEncoder {
     ): Promise<void> {
         const plan = s.plan;
         const start = plan.boundaries[index];
-        const length = plan.boundaries[endIndex] - start;
+        const end = plan.boundaries[endIndex];
+        const length = end - start;
+        const operations = trackOperations(plan);
+        const copyingVideo = operations.video === 'copy';
         const outputArgs = window
             ? ['-f', 'hls', '-hls_time', '2', '-hls_playlist_type', 'vod', '-hls_flags', 'temp_file', '-start_number', String(index), '-hls_segment_filename', `${output}/%d.ts`, `${output}/index.m3u8`]
             : ['-f', 'mpegts', output];
@@ -77,12 +80,13 @@ export class SegmentEncoder {
             'error',
             '-nostdin',
             '-y',
+            ...(copyingVideo ? ['-copyts'] : []),
             '-ss',
             String(start),
             '-i',
             s.media.path,
             '-t',
-            String(length)
+            String(copyingVideo ? end : length)
         ];
         if (plan.video) args.push('-map', `0:${plan.video.index}`);
         else args.push('-vn');
@@ -95,10 +99,20 @@ export class SegmentEncoder {
         const dimensions = `w=-2:h='min(${quality.height},ih)'`;
         const encode = async (hardware: string | null, device?: 'cuda' | 'vaapi', toneMap?: 'cuda' | 'opencl'): Promise<void> => {
             const command = [...args];
-            if (trackOperations(s.plan).video !== 'encode') {
+            if (operations.video !== 'encode') {
                 if (plan.video) command.push('-c:v', 'copy');
-                if (plan.audio) command.push('-c:a', trackOperations(s.plan).audio === 'copy' ? 'copy' : 'aac');
-                if (trackOperations(s.plan).audio === 'encode') command.push('-b:a', '128k', '-ac', '2', '-ar', '48000');
+                if (plan.audio) command.push('-c:a', operations.audio === 'copy' ? 'copy' : 'aac');
+                if (operations.audio === 'encode') command.push('-b:a', String(plan.audioBitrate ?? 128000), '-ac', '2', '-ar', '48000');
+                if (copyingVideo) {
+                    // A demuxer may seek to the previous GOP, and B-frame DTS
+                    // can admit the next keyframe before -t. Keep original PTS
+                    // and drop packets outside [start, end) without re-encoding.
+                    // Allow microsecond rounding in FFprobe's keyframe times.
+                    const trim = `noise=amount=0:drop='lt(pts*tb,${start}-0.000001)+gte(pts*tb,${end}-0.000001)'`;
+                    command.push('-bsf:v', trim, '-avoid_negative_ts', 'disabled');
+                    if (plan.audio) command.push('-bsf:a', trim);
+                    if (operations.audio === 'encode') command.push('-af', `atrim=start=${start}:end=${end}`);
+                }
             }
             else {
                 if (plan.video) {
@@ -237,7 +251,7 @@ export class SegmentEncoder {
             }
             command.push(
                 '-output_ts_offset',
-                String(start),
+                String(copyingVideo ? 0 : start),
                 '-muxdelay',
                 '0',
                 '-muxpreload',
@@ -363,12 +377,15 @@ export class SegmentEncoder {
                 '-c:a',
                 'aac',
                 '-b:a',
-                '128k',
+                String(s.plan.audioBitrate ?? 128000),
                 '-ac',
                 '2',
                 '-ar',
                 '48000'
             );
+        // Standalone TS defaults to PAT/PMT every 100 ms. At very low
+        // bitrates those repetitions alone can consume 30 kbps.
+        if (quality.bitrate < 300000 && outputArgs.includes('mpegts')) command.push('-pat_period', '0.5');
         command.push(
             // Reserve the same two-frame reorder delay in every TS segment.
             // Otherwise the muxer shifts only the initial negative DTS to zero

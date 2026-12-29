@@ -55,6 +55,8 @@ Status of the feature tracks this file used to plan in detail, as of 13 December
 
 ## Change log
 
+- 2026-12-29 Corrected HLS packet boundaries, final segments and low-rate budgets. Updated session cancellation, progress, federation, Jellyfin retry negotiation and web playback recovery. Added regression tests and a [two-viewer comparison](docs/STREAMING.md#concurrent-playback). Sequential production remains opt-in.
+
 - 2026-12-22 Added adaptive HLS production, prepared Auto video copy with player recovery, GPU tone mapping and device checks, cancellation of stale prefetch and priority for low buffers.
 
 - 2026-12-22 Compared software transcoding modes at fixed resolution and added a reproducible [transcoding benchmark](docs/STREAMING.md#fixed-quality-transcoding).

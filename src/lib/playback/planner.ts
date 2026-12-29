@@ -105,7 +105,8 @@ export function planPlayback(
     const bitDepth = depthMatch ? Number(depthMatch[1]) : 8;
     const videoOK =
         !video ||
-        ((c.videoCodecs ?? ['h264']).includes(video.codec_name ?? '') &&
+        (options.allowVideoStreamCopy !== false &&
+            (c.videoCodecs ?? ['h264']).includes(video.codec_name ?? '') &&
             (c.maxBitDepth ?? 8) >= bitDepth &&
             (!hdr || c.hdr === true) &&
             (!video.level || video.level <= (c.maxLevel ?? 42)) &&
@@ -121,7 +122,8 @@ export function planPlayback(
                 ).includes(video.profile)));
     const audioOK =
         !audio ||
-        ((c.audioCodecs ?? ['aac']).includes(audio.codec_name ?? '') &&
+        (options.allowAudioStreamCopy !== false &&
+            (c.audioCodecs ?? ['aac']).includes(audio.codec_name ?? '') &&
             (audio.channels ?? 2) <= (c.maxAudioChannels ?? 2));
     const tracksOK =
         c.nativeTracks === true ||
@@ -144,13 +146,15 @@ export function planPlayback(
         (c.containers ?? ['mp4', 'm4v']).includes(media.container);
     // Account for AAC conversion and TS overhead even if the original audio is very small.
     const remuxRate = sourceBitrate + (audio && (!audioOK || audio.codec_name !== 'aac') ? 128000 : 0);
+    const remuxPeak = Math.ceil(remuxRate * 1.1);
     const autoRemux = allowAutoRemux && autoDirect && options.forceHls !== true &&
         video?.codec_name === 'h264' && !hdr && bitDepth === 8 &&
         (!audio || ((c.audioCodecs ?? ['aac']).includes('aac') && (c.maxAudioChannels ?? 2) >= 2)) &&
-        Math.ceil(remuxRate * 1.1) <= Math.min(c.directPlayBitrate ?? 0, options.maxBitrate ?? Infinity);
+        remuxPeak <= (c.directPlayBitrate ?? 0);
     const method = direct
         ? 'direct'
         : videoOK &&
+            remuxPeak <= (options.maxBitrate ?? Infinity) &&
             !burnSubtitles &&
             (!adaptive || autoRemux) &&
             (!video || video.codec_name === 'h264')
@@ -164,19 +168,22 @@ export function planPlayback(
         );
     const videoOperation = !video ? 'none' : method === 'transcode' ? 'encode' : 'copy';
     const audioOperation = !audio ? 'none' : method === 'direct' || (audioOK && audio.codec_name === 'aac' && videoOperation !== 'encode') ? 'copy' : 'encode';
+    const limit = options.maxBitrate ?? Infinity;
+    const audioBitrate = !audio ? 0 : method !== 'transcode' ? 128000 :
+        limit < 350000 ? 48000 : limit < 500000 ? 96000 : 128000;
     const height = Math.min(video?.height ?? 360, c.maxHeight ?? 1080);
     let renditions = LADDER.filter(
         (r) =>
             r.height <= height &&
             (options.maxBitrate === undefined ||
-                encodedBandwidth(r.bitrate, !!audio).peak <= options.maxBitrate)
+                encodedBandwidth(r.bitrate, audioBitrate).peak <= options.maxBitrate)
     );
     if (!renditions.length)
         renditions = [
             {
                 id: 'low',
                 height: Math.max(2, Math.floor(Math.min(height, 240) / 2) * 2),
-                bitrate: lowVideoBitrate(options.maxBitrate, !!audio)
+                bitrate: lowVideoBitrate(options.maxBitrate, audioBitrate)
             }
         ];
     if (typeof options.quality === 'number')
@@ -193,13 +200,17 @@ export function planPlayback(
                 bitrate: method === 'remux' ? remuxRate : sourceBitrate
             }
         ];
-    const boundaries: number[] = [];
-    for (let time = 0; time < media.duration; time += videoOperation === 'encode' ? 2 : 4) boundaries.push(time);
+    const boundaries: number[] = [0];
+    // Container rounding and audio padding can place EOF just after a keyframe.
+    // Do not advertise a new segment shorter than one output video frame.
+    const interval = videoOperation === 'encode' ? 2 : 4;
+    for (let time = interval; time <= media.duration - 1 / 30 + 0.000001; time += interval) boundaries.push(time);
     boundaries.push(media.duration);
     return {
         method,
         videoOperation,
         audioOperation,
+        ...(audioOperation === 'encode' ? { audioBitrate } : {}),
         reason: direct
             ? 'Original is compatible'
             : burnSubtitles
@@ -220,27 +231,27 @@ export function planPlayback(
 }
 
 // Short TS segments carry frequent audio packets and tables even at low video rates.
-function encodedBandwidth(videoBitrate: number, audio: boolean): { average: number; peak: number } {
-    const average = videoBitrate + (audio ? 128000 : 0);
-    const reserve = Math.min(audio ? 100000 : 32000, Math.floor(videoBitrate / 3));
+function encodedBandwidth(videoBitrate: number, audioBitrate: number): { average: number; peak: number } {
+    const average = videoBitrate + audioBitrate;
+    const reserve = audioBitrate ? 100000 : 32000;
     return { average, peak: Math.ceil(average * 1.1) + reserve };
 }
 
-function lowVideoBitrate(limit: number | undefined, audio: boolean): number {
+function lowVideoBitrate(limit: number | undefined, audioBitrate: number): number {
     if (limit === undefined) return 300000;
     // Use the same peak calculation as the manifest even below the lowest rung.
     let low = 1;
     let high = 300000;
     while (low < high) {
         const mid = Math.ceil((low + high) / 2);
-        if (encodedBandwidth(mid, audio).peak <= limit) low = mid;
+        if (encodedBandwidth(mid, audioBitrate).peak <= limit) low = mid;
         else high = mid - 1;
     }
     return low;
 }
 
 export function renditionBandwidth(plan: PlaybackPlan, bitrate: number): { average: number; peak: number } {
-    if (trackOperations(plan).video === 'encode') return encodedBandwidth(bitrate, !!plan.audio);
+    if (trackOperations(plan).video === 'encode') return encodedBandwidth(bitrate, plan.audio ? plan.audioBitrate ?? 128000 : 0);
     const average = Math.ceil(bitrate);
     return { average, peak: Math.ceil(average * 1.1) };
 }

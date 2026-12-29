@@ -23,10 +23,13 @@ export interface DeliveryDependencies {
 
 /** Asset formatting and delivery. The service validates revisions and tracks active requests. */
 export class AssetDelivery {
+    // Both duplicate requests and promoted prefetch share one producer.
+    private readonly demand = new Map<string, { controller: AbortController; readers: number }>();
     private readonly requests = new WeakMap<PlaybackSession, {
         scope: string;
         index: number;
         prefetch: Map<number, AbortController>;
+        sequence: { controller: AbortController; readers: number };
     }>();
     constructor(private readonly dependencies: DeliveryDependencies) {}
     private get ffmpeg(): string { return this.dependencies.ffmpeg(); }
@@ -56,7 +59,9 @@ export class AssetDelivery {
             s.startupMs = s.timings.firstMediaMs = Math.round(performance.now() - s.startedMonotonic);
         };
         if (s.remote) {
-            await s.remote.client.serve(s.remote.id, asset, req, res, asset === 'original' || /^[a-z0-9]+-\d+\.ts$/.test(asset) ? firstByte : undefined);
+            const media = asset === 'original' || /^[a-z0-9]+-\d+\.ts$/.test(asset);
+            await s.remote.client.serve(s.remote.id, asset, req, res, media ? firstByte : undefined,
+                s.signal.signal, asset === 'original' ? s.transferActivity : undefined);
             return;
         }
         const plan = s.plan;
@@ -73,7 +78,8 @@ export class AssetDelivery {
                 s.media.path,
                 mime.lookup(s.media.path) || 'application/octet-stream',
                 s.signal.signal,
-                firstByte
+                firstByte,
+                s.transferActivity
             );
             return;
         }
@@ -203,34 +209,60 @@ export class AssetDelivery {
                 404
             );
         const index = Number(segment[2]);
+        if (res.destroyed) return;
         const owner = s.sessionId;
         const scope = `${owner}/${s.revision}/${segment[1]}`;
         const lifetime = s.signal.signal;
         const mode = this.dependencies.encoderMode() ?? 'segment';
         const video = trackOperations(plan).video === 'encode';
         const previous = this.requests.get(s);
-        const same = previous?.scope === scope;
+        const same = previous?.scope === scope && !previous.sequence.controller.signal.aborted;
         const consecutive = same && previous.index + 1 === index;
         const restart = !same || (!consecutive && previous.index !== index);
         // Once requested, a prefetched segment belongs to the viewer. A later
         // change of rendition must not cancel a shared in-flight demand job.
+        const promoted = same ? previous.prefetch.get(index) : undefined;
         if (same) previous.prefetch.delete(index);
         if (restart) {
             for (const controller of previous?.prefetch.values() ?? []) controller.abort();
             this.dependencies.windows.cancel(owner);
         }
         const state = {
-            scope, index, prefetch: restart ? new Map<number, AbortController>() : previous.prefetch
+            scope,
+            index,
+            prefetch: restart ? new Map<number, AbortController>() : previous.prefetch,
+            sequence: restart ? { controller: new AbortController(), readers: 0 } : previous.sequence
         };
         this.requests.set(s, state);
-        this.dependencies.scheduler.promote(owner, `${scope}/${index}`);
+        const key = `${scope}/${index}`;
+        const demand = this.demand.get(key) ?? { controller: promoted ?? new AbortController(), readers: 0 };
+        this.demand.set(key, demand);
+        demand.readers++;
+        state.sequence.readers++;
+        this.dependencies.scheduler.promote(owner, key);
+        let released = false;
+        const release = (): void => {
+            if (released) return;
+            released = true;
+            res.off('close', release);
+            const disconnected = res.destroyed && !res.writableFinished;
+            if (--demand.readers === 0) {
+                this.demand.delete(key);
+                if (disconnected) demand.controller.abort();
+            }
+            if (--state.sequence.readers === 0 && disconnected) {
+                state.sequence.controller.abort();
+                for (const controller of state.prefetch.values()) controller.abort();
+            }
+        };
+        res.once('close', release);
         const track = (operation: Promise<void>): void => {
             s.operations.add(operation);
             void operation.finally(() => s.operations.delete(operation)).catch(() => {});
         };
         const single = (n: number, controller?: AbortController): ReturnType<SegmentCache['acquire']> => {
             const queuedAt = performance.now();
-            const signal = controller ? AbortSignal.any([lifetime, controller.signal]) : lifetime;
+            const signal = AbortSignal.any([lifetime, (controller ?? demand.controller).signal]);
             return this.dependencies.cache.acquire(`${scope}/${n}`, file =>
                 this.dependencies.scheduler.submit(owner, signal, () => {
                     s.delivery.queueWaitMs = performance.now() - queuedAt;
@@ -241,35 +273,41 @@ export class AssetDelivery {
             if (!video || mode === 'segment' || (mode === 'adaptive' && !consecutive))
                 return single(index);
             const queuedAt = performance.now();
-            return this.dependencies.windows.acquire(owner, scope, index, plan.boundaries.length - 1, lifetime,
+            const active = AbortSignal.any([lifetime, state.sequence.controller.signal]);
+            return this.dependencies.windows.acquire(owner, scope, index, plan.boundaries.length - 1, active,
                 (directory, first, end, signal) =>
                     this.dependencies.scheduler.submit(owner, signal, () => {
                         s.delivery.queueWaitMs = performance.now() - queuedAt;
                         return this.dependencies.encoder.segment(s, segment[1], first, directory, end, signal, true);
                     }), track);
         };
-        const lease = await acquire().catch((error: unknown) => {
-            // Rapid switch-backs can still see the cancelled producer's cache
-            // reservation. Retry only live demand, never a terminated revision.
-            if (error instanceof PlaybackError && error.code === 'CANCELLED' && !lifetime.aborted && !res.destroyed)
-                return single(index);
-            throw error;
-        });
-        // The adaptive producer waits for evidence of sequential playback.
-        // Remux and explicit segment mode can still encode ahead during transfer.
-        if ((!video || mode === 'segment') && this.requests.get(s) === state) {
-            for (let ahead = 1; ahead <= 2; ahead++) {
-                const n = index + ahead;
-                if (n >= plan.boundaries.length - 1 || this.dependencies.scheduler.queued > 0 || lifetime.aborted) break;
-                if (state.prefetch.has(n)) continue;
-                const controller = new AbortController();
-                state.prefetch.set(n, controller);
-                track(single(n, controller).then(l => l.release()).catch(() => {}).finally(() => state.prefetch.delete(n)));
-            }
-        }
+        let lease: Awaited<ReturnType<typeof acquire>> | undefined;
         try {
-            await sendFile(req, res, lease.path, 'video/mp2t', s.signal.signal, firstByte);
-        } finally { lease.release(); }
-
+            lease = await acquire().catch((error: unknown) => {
+                // A rapid switch back can still see a cancelled cache reservation.
+                if (error instanceof PlaybackError && error.code === 'CANCELLED' && !lifetime.aborted && !res.destroyed)
+                    return single(index);
+                throw error;
+            });
+            if (res.destroyed) return;
+            // The adaptive producer waits for evidence of sequential playback.
+            // Remux and explicit segment mode can still encode ahead during transfer.
+            if ((!video || mode === 'segment') && this.requests.get(s) === state) {
+                for (let ahead = 1; ahead <= 2; ahead++) {
+                    const n = index + ahead;
+                    if (n >= plan.boundaries.length - 1 || this.dependencies.scheduler.queued > 0 || lifetime.aborted) break;
+                    if (state.prefetch.has(n)) continue;
+                    const controller = new AbortController();
+                    state.prefetch.set(n, controller);
+                    track(single(n, controller).then(l => l.release()).catch(() => {}).finally(() => state.prefetch.delete(n)));
+                }
+            }
+            await sendFile(req, res, lease.path, 'video/mp2t', lifetime, firstByte);
+        } catch (error) {
+            if (!res.destroyed) throw error;
+        } finally {
+            lease?.release();
+            release();
+        }
     }
 }

@@ -10,8 +10,9 @@ export type Track = {
     channels?: number;
     color_transfer?: string;
     avg_frame_rate?: string;
+    duration?: string;
     bit_rate?: string;
-    tags?: { language?: string; title?: string };
+    tags?: { language?: string; title?: string; DURATION?: string };
     disposition?: { default?: number; forced?: number; attached_pic?: number };
 };
 export type Media = {
@@ -45,6 +46,8 @@ export type PlaybackOptions = {
     maxBitrate?: number;
     forceHls?: boolean;
     forceDirect?: boolean;
+    allowVideoStreamCopy?: boolean;
+    allowAudioStreamCopy?: boolean;
 };
 export type Rendition = { id: string; height: number; bitrate: number };
 export type PlaybackPlan = {
@@ -52,6 +55,7 @@ export type PlaybackPlan = {
     reason: string;
     videoOperation?: 'copy' | 'encode' | 'none';
     audioOperation?: 'copy' | 'encode' | 'none';
+    audioBitrate?: number;
     audio: Track | null;
     subtitle: Track | null;
     video: Track | null;
@@ -118,8 +122,14 @@ export function validateOptions(input: PlaybackOptions): PlaybackOptions {
         invalid('Invalid forceHls');
     if (input.forceDirect !== undefined && typeof input.forceDirect !== 'boolean')
         invalid('Invalid forceDirect');
+    for (const field of ['allowVideoStreamCopy', 'allowAudioStreamCopy'] as const) {
+        if (input[field] !== undefined && typeof input[field] !== 'boolean')
+            invalid(`Invalid ${field}`);
+    }
     if (input.forceDirect === true && (
         input.forceHls === true ||
+        input.allowVideoStreamCopy === false ||
+        input.allowAudioStreamCopy === false ||
         (input.quality !== undefined && input.quality !== 'original') ||
         input.maxBitrate !== undefined ||
         input.audioStreamIndex !== undefined ||

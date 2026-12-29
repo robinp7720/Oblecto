@@ -90,12 +90,28 @@ export function embyOptions(req: Request, file: File): PlaybackOptions {
     }
     const number = (key: string): number | undefined =>
         value(key) === undefined ? undefined : Number(value(key));
+    const flag = (key: string): boolean | undefined => {
+        const raw = value(key);
+        if (raw == null) return undefined;
+        const normalized = String(raw).toLowerCase();
+        if (normalized === 'false' || normalized === 'true') return normalized === 'true';
+        throw new PlaybackError('INVALID_SELECTION', `Invalid ${key}`);
+    };
+    const directPlay = flag('EnableDirectPlay');
+    const directStream = flag('EnableDirectStream');
+    const videoCopy = flag('AllowVideoStreamCopy');
+    const audioCopy = flag('AllowAudioStreamCopy');
     const audio = number('AudioStreamIndex');
     const subtitle = number('SubtitleStreamIndex');
     const bitrate =
         number('MaxStreamingBitrate') ?? profile.MaxStreamingBitrate;
     return {
         capabilities: caps,
+        ...(directPlay !== undefined ? { forceHls: !directPlay } : {}),
+        ...(videoCopy !== undefined ? { allowVideoStreamCopy: videoCopy } : {}),
+        ...(audioCopy !== undefined ? { allowAudioStreamCopy: audioCopy } : {}),
+        // A decoder retry can disable both original and remux delivery.
+        ...(directPlay === false && directStream === false ? { allowVideoStreamCopy: false } : {}),
         position: (number('StartTimeTicks') ?? 0) / 10000000,
         audioStreamIndex: audio === -1 ? null : audio,
         subtitleStreamIndex: subtitle === -1 ? null : subtitle,
@@ -145,8 +161,10 @@ async function createEmbyPlayback(
             options.maxBitrate = requested.maxBitrate;
         if (getRequestValue(req, 'StartTimeTicks') !== undefined)
             options.position = requested.position;
-        if (forceHls && previous.plan.method === 'direct')
-            options.forceHls = true;
+        for (const key of ['forceHls', 'allowVideoStreamCopy', 'allowAudioStreamCopy'] as const) {
+            if (requested[key] !== undefined) options[key] = requested[key];
+        }
+        if (forceHls) options.forceHls = true;
         if (
             Object.entries(options).some(
                 ([k, v]) => JSON.stringify(k === 'position' ? previous.position : previous.options[k as keyof PlaybackOptions]) !== JSON.stringify(v)
@@ -167,7 +185,7 @@ async function createEmbyPlayback(
         file,
         identity.owner,
         identity.userId,
-        { ...requested, forceHls },
+        { ...requested, forceHls: forceHls || requested.forceHls === true },
         entry?.streamSessionId ? legacyStatisticsId() : entry?.statisticsId ?? statisticsPlaybackId(identity.token, playSessionId)
     );
     upsertPlaybackEntry(emby, identity.token, {

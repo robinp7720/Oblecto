@@ -17,6 +17,7 @@ const ref = option('--baseline-ref')
 if (!ref) throw new Error('Supply --baseline-ref <commit> to compare against an immutable baseline.')
 const runs = Number(option('--runs', '5'))
 const playSeconds = Number(option('--play-seconds', '8'))
+const concurrent = process.argv.includes('--concurrent')
 const trace = process.argv.includes('--trace')
 const profiles = option('--mbps', '0.75,1.5,3,10').split(',').map(Number)
 if (!profiles.length || profiles.some(mbps => !Number.isFinite(mbps) || mbps <= 0 || mbps > 1000)) throw new Error('Use comma-separated positive Mbps values.')
@@ -58,6 +59,7 @@ try {
       const post = body => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       const client = {
         create: (fileId, options) => json('/api/${mode}/create', post(options)),
+        update: (id, body) => json('/api/${mode}/update/' + id, post(body)),
         progress: (id, body) => json('/api/${mode}/progress/' + id, post(body)),
         stop: id => json('/api/${mode}/stop/' + id, { method: 'DELETE' }),
         mediaUrl: url => url
@@ -71,12 +73,26 @@ try {
         if (stalledAt !== null) { window.metrics.rebufferDurationMs += performance.now() - stalledAt; stalledAt = null; }
       });
       window.start = async quality => { requested = performance.now(); const s = await window.controller.open(1, { quality, forceHls: quality === 'auto', capabilities: browserCapabilities(video), subtitleMode: 'off' }, requested); if (s) window.controller.attach(video); };
+      video.addEventListener('resize', () => {
+        if (video.videoHeight >= 360) window.metrics.first360Ms ??= Math.round(performance.now() - requested);
+      });
+      window.switchQuality = async quality => {
+        const session = await window.controller.open(1, { quality, position: video.currentTime });
+        if (session) window.controller.attach(video);
+      };
       window.ready = true;
     ` } })
     bundles.set(mode, result.outputFiles[0].text)
   }
   const app = express(); app.use(express.json())
   app.post('/api/:mode/create', async (req, res) => { const service = services.get(req.params.mode); const session = await service.create(file, 'benchmark', null, req.body); res.json(service.describe(session, `/media/${req.params.mode}`)) })
+  app.post('/api/:mode/update/:id', async (req, res) => {
+    const service = services.get(req.params.mode)
+    const session = service.get(req.params.id)
+    const { revision, ...options } = req.body
+    await service.update(session, options, revision)
+    res.json(service.describe(session, `/media/${req.params.mode}`))
+  })
   app.post('/api/:mode/progress/:id', async (req, res) => { const service = services.get(req.params.mode); await service.report(service.get(req.params.id), req.body); res.sendStatus(204) })
   app.delete('/api/:mode/stop/:id', async (req, res) => { const service = services.get(req.params.mode); await service.stop(service.get(req.params.id)); res.sendStatus(204) })
   app.get('/media/:mode/:id/:revision/:asset', async (req, res) => { const service = services.get(req.params.mode); await service.serve(service.get(req.params.id), Number(req.params.revision), req.params.asset, req, res) })
@@ -89,51 +105,58 @@ try {
   const candidateCommit = (await exec('git', ['rev-parse', 'HEAD'], { cwd: repo })).stdout.trim()
   const candidateDirty = Boolean((await exec('git', ['status', '--porcelain=v1'], { cwd: repo })).stdout.trim())
   const ffmpeg = (await exec('ffmpeg', ['-version'])).stdout.split('\n')[0]
-  console.log(JSON.stringify({ baselineCommit, webCommit, candidateCommit, candidateDirty, cpu: os.cpus()[0]?.model, node: process.version, ffmpeg, runs, playSeconds, fixture: 'synthetic 720p30 H.264/AAC, 60 seconds', latencyMs: 100 }))
-  for (const quality of ['auto', 'original']) {
-    for (const mbps of quality === 'auto' ? profiles : [10]) {
-      for (let trial = 0; trial < runs; trial++) {
-        for (const mode of ['baseline', 'segment', 'window', 'adaptive']) {
-          const page = await browser.newPage(); const client = await page.context().newCDPSession(page)
-          try {
-            await page.goto(`http://127.0.0.1:${server.address().port}/${mode}`)
-            await page.waitForFunction(() => window.ready)
-            if (trace) await page.evaluate(() => {
-              const video = document.querySelector('video')
-              window.metrics.events = []
-              for (const type of ['playing', 'waiting', 'resize']) {
-                video.addEventListener(type, () => window.metrics.events.push({
-                  type, ms: Math.round(performance.now()), position: video.currentTime, height: video.videoHeight
-                }))
+  console.log(JSON.stringify({ baselineCommit, webCommit, candidateCommit, candidateDirty, cpu: os.cpus()[0]?.model, node: process.version, ffmpeg, runs, concurrent, playSeconds: concurrent ? undefined : playSeconds, fixture: 'synthetic 720p30 H.264/AAC, 60 seconds', latencyMs: 100 }))
+  if (concurrent) {
+    const { concurrentTrials } = await import('./benchmark-concurrent.mjs')
+    await concurrentTrials(browser, `http://127.0.0.1:${server.address().port}`, services, runs)
+  } else await singleTrials()
+
+  async function singleTrials() {
+    for (const quality of ['auto', 'original']) {
+      for (const mbps of quality === 'auto' ? profiles : [10]) {
+        for (let trial = 0; trial < runs; trial++) {
+          for (const mode of ['baseline', 'segment', 'window', 'adaptive']) {
+            const page = await browser.newPage(); const client = await page.context().newCDPSession(page)
+            try {
+              await page.goto(`http://127.0.0.1:${server.address().port}/${mode}`)
+              await page.waitForFunction(() => window.ready)
+              if (trace) await page.evaluate(() => {
+                const video = document.querySelector('video')
+                window.metrics.events = []
+                for (const type of ['playing', 'waiting', 'resize']) {
+                  video.addEventListener(type, () => window.metrics.events.push({
+                    type, ms: Math.round(performance.now()), position: video.currentTime, height: video.videoHeight
+                  }))
+                }
+              })
+              await client.send('Network.enable')
+              await client.send('Network.emulateNetworkConditions', { offline: false, latency: 100, downloadThroughput: mbps * 1e6 / 8, uploadThroughput: 1e6 / 8 })
+              await page.evaluate(quality => window.start(quality), quality)
+              await page.waitForFunction(() => window.metrics.firstPlaybackMs !== null || window.failure, null, { timeout: 45000 })
+              if (quality === 'auto' && playSeconds) await page.waitForFunction(seconds => document.querySelector('video').currentTime >= seconds || window.failure, playSeconds, { timeout: 90000 })
+              const metrics = await page.evaluate(() => ({ ...window.metrics, error: window.failure ?? null, height: document.querySelector('video').videoHeight }))
+              if (trace) {
+                // Keep only asset names. URLs include per-session tokens.
+                metrics.requests = await page.evaluate(() => performance.getEntriesByType('resource')
+                  .filter(entry => new URL(entry.name).pathname.startsWith('/media/'))
+                  .map(entry => ({
+                    asset: new URL(entry.name).pathname.split('/').pop(),
+                    startMs: Math.round(entry.startTime), firstByteMs: Math.round(entry.responseStart),
+                    endMs: Math.round(entry.responseEnd), bytes: entry.encodedBodySize
+                  })))
               }
-            })
-            await client.send('Network.enable')
-            await client.send('Network.emulateNetworkConditions', { offline: false, latency: 100, downloadThroughput: mbps * 1e6 / 8, uploadThroughput: 1e6 / 8 })
-            await page.evaluate(quality => window.start(quality), quality)
-            await page.waitForFunction(() => window.metrics.firstPlaybackMs !== null || window.failure, null, { timeout: 45000 })
-            if (quality === 'auto' && playSeconds) await page.waitForFunction(seconds => document.querySelector('video').currentTime >= seconds || window.failure, playSeconds, { timeout: 90000 })
-            const metrics = await page.evaluate(() => ({ ...window.metrics, error: window.failure ?? null, height: document.querySelector('video').videoHeight }))
-            if (trace) {
-              // Keep only asset names. URLs include per-session tokens.
-              metrics.requests = await page.evaluate(() => performance.getEntriesByType('resource')
-                .filter(entry => new URL(entry.name).pathname.startsWith('/media/'))
-                .map(entry => ({
-                  asset: new URL(entry.name).pathname.split('/').pop(),
-                  startMs: Math.round(entry.startTime), firstByteMs: Math.round(entry.responseStart),
-                  endMs: Math.round(entry.responseEnd), bytes: entry.encodedBodySize
-                })))
-            }
-            const row = { mode, quality, mbps, trial, ...metrics }; rows.push(row); console.log(JSON.stringify(row))
-            await page.evaluate(() => window.controller.destroy())
-          } finally { await page.close() }
+              const row = { mode, quality, mbps, trial, ...metrics }; rows.push(row); console.log(JSON.stringify(row))
+              await page.evaluate(() => window.controller.destroy())
+            } finally { await page.close() }
+          }
         }
       }
     }
-  }
-  const p95 = values => { const sorted = values.filter(Number.isFinite).sort((a, b) => a - b); return sorted[Math.ceil(sorted.length * 0.95) - 1] ?? null }
-  for (const quality of ['auto', 'original']) for (const mbps of quality === 'auto' ? profiles : [10]) for (const mode of ['baseline', 'segment', 'window', 'adaptive']) {
-    const group = rows.filter(row => row.mode === mode && row.quality === quality && row.mbps === mbps)
-    console.log(JSON.stringify({ summary: true, mode, quality, mbps, p95StartupMs: p95(group.map(row => row.firstPlaybackMs)), meanRebufferMs: group.reduce((sum, row) => sum + row.rebufferDurationMs, 0) / group.length, failures: group.filter(row => row.error).length }))
+    const p95 = values => { const sorted = values.filter(Number.isFinite).sort((a, b) => a - b); return sorted[Math.ceil(sorted.length * 0.95) - 1] ?? null }
+    for (const quality of ['auto', 'original']) for (const mbps of quality === 'auto' ? profiles : [10]) for (const mode of ['baseline', 'segment', 'window', 'adaptive']) {
+      const group = rows.filter(row => row.mode === mode && row.quality === quality && row.mbps === mbps)
+      console.log(JSON.stringify({ summary: true, mode, quality, mbps, p95StartupMs: p95(group.map(row => row.firstPlaybackMs)), meanRebufferMs: group.reduce((sum, row) => sum + row.rebufferDurationMs, 0) / group.length, failures: group.filter(row => row.error).length }))
+    }
   }
 } finally {
   await browser?.close()

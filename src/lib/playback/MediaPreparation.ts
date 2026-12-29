@@ -23,6 +23,19 @@ export interface PreparationDependencies<Source extends PreparationSource> {
     run?: typeof run;
 }
 
+// A Matroska subtitle cue or trailing audio padding can extend format.duration
+// beyond the video. FFprobe reports stream seconds for MP4 and a tag for MKV.
+function playableMedia(media: Media): Media {
+    const video = media.streams.find(track => track.codec_type === 'video' && (track.disposition?.attached_pic ?? 0) === 0);
+    if (!video) return media;
+    let seconds = Number(video.duration);
+    if (!Number.isFinite(seconds) || seconds <= 0) {
+        const parts = /^(\d+):([0-5]\d):([0-5]\d(?:\.\d+)?)$/.exec(video.tags?.DURATION ?? '');
+        if (parts) seconds = Number(parts[1]) * 3600 + Number(parts[2]) * 60 + Number(parts[3]);
+    }
+    return seconds > 0 && seconds < media.duration ? { ...media, duration: seconds } : media;
+}
+
 /** Shared probing and plan preparation, independent of sessions, HTTP and database models. */
 export class MediaPreparation<Source extends PreparationSource> {
     private probes = new Map<string, Promise<Media>>();
@@ -59,13 +72,14 @@ export class MediaPreparation<Source extends PreparationSource> {
         }
         const stored = preparedMetadata(await this.dependencies.loadMetadata(file), key);
         if (stored) {
+            const media = playableMedia(stored.media);
             if (stored.keyframes) {
-                const timelineKey = this.timelineKey(stored.media, stored.keyframes.videoIndex, key);
+                const timelineKey = this.timelineKey(media, stored.keyframes.videoIndex, key);
                 this.timelines.prime(timelineKey, stored.keyframes.times);
             }
             if (this.probes.size >= 128) this.probes.delete(this.probes.keys().next().value!);
-            this.probes.set(key, Promise.resolve(stored.media));
-            return stored.media;
+            this.probes.set(key, Promise.resolve(media));
+            return media;
         }
         this.dependencies.queueAnalysis(file);
         let probe = this.probes.get(key);
@@ -102,7 +116,7 @@ export class MediaPreparation<Source extends PreparationSource> {
                             'A finite media duration is required',
                             422
                         );
-                    return {
+                    return playableMedia({
                         path: file.path!,
                         duration,
                         size: stat.size,
@@ -112,7 +126,7 @@ export class MediaPreparation<Source extends PreparationSource> {
                             ''
                         ).toLowerCase(),
                         streams: data.streams
-                    };
+                    });
                 },
                 priority,
                 key
@@ -184,7 +198,7 @@ export class MediaPreparation<Source extends PreparationSource> {
                 }
                 plan.boundaries = [0];
                 for (const time of times)
-                    if (time - plan.boundaries.at(-1)! >= 3.95)
+                    if (time - plan.boundaries.at(-1)! >= 3.95 && time < media.duration)
                         plan.boundaries.push(time);
                 plan.boundaries.push(media.duration);
                 // Widely spaced keyframes can turn a seek into a very large download.

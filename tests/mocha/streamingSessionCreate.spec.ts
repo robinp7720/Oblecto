@@ -46,6 +46,44 @@ describe('Playback session REST API', () => {
         base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
     });
     after(async () => { File.findByPk = findFile; User.findByPk = findUser; await service.close(); await new Promise<void>(resolve => server.close(() => resolve())); await fs.rm(directory, { recursive: true, force: true }); });
+    it('releases a session if the client leaves during a shared probe', async () => {
+        const probe = service.probe;
+        const started = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const cancelled = Promise.withResolvers<void>();
+        const create = service.create.bind(service);
+        service.create = (...args) => {
+            const work = create(...args);
+            if (args[1] !== 'other') void work.catch(error => {
+                if (error.code === 'CANCELLED') cancelled.resolve();
+            });
+            return work;
+        };
+        const shared = release.promise.then(() => probe({ id: 1 } as File));
+        service.probe = () => {
+            started.resolve();
+            return shared;
+        };
+        const controller = new AbortController();
+        try {
+            const request = fetch(base + '/playback/sessions', {
+                method: 'POST', headers: headers(), body: JSON.stringify({ fileId: 1 }), signal: controller.signal
+            });
+            await started.promise;
+            controller.abort();
+            await assert.rejects(request, { name: 'AbortError' });
+            const other = service.create({ id: 1 } as File, 'other', null);
+            await cancelled.promise;
+            release.resolve();
+            const session = await other;
+            assert.deepEqual([...service.sessions.keys()], [session.sessionId]);
+            await service.stop(session);
+        } finally {
+            release.resolve();
+            service.probe = probe;
+            service.create = create;
+        }
+    });
     it('requires authentication and removes legacy session routes', async () => {
         assert.equal((await fetch(`${base}/playback/sessions`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"fileId":1}' })).status, 401);
         assert.equal((await fetch(`${base}/session/create/1`, { headers: headers() })).status, 404);
@@ -65,6 +103,11 @@ describe('Playback session REST API', () => {
         assert.equal(updated.status, 200); assert.equal((await updated.json()).revision, 2);
         const stale = await fetch(`${base}/playback/sessions/${session.sessionId}/progress`, { method: 'POST', headers: headers(), body: JSON.stringify({ revision: 1, position: 15 }) });
         assert.equal(stale.status, 409);
+        const failure = await fetch(`${base}/playback/sessions/${session.sessionId}/progress`, {
+            method: 'POST', headers: headers(), body: JSON.stringify({ revision: 2, failed: true })
+        });
+        assert.equal(failure.status, 204);
+        assert.equal(service.get(session.sessionId).position, 15);
         for (let i = 0; i < 2; i++) assert.equal((await fetch(`${base}/playback/sessions/${session.sessionId}`, { method: 'DELETE', headers: headers() })).status, 204);
         assert.equal((await fetch(`${base}${session.mediaUrl}`)).status, 404);
     });

@@ -225,6 +225,7 @@ describe('Emby items routes', () => {
             assert.equal(res.body.MediaSources.length, 1);
             assert.equal(res.body.MediaSources[0].SupportsDirectPlay, false);
             assert.match(res.body.MediaSources[0].TranscodingUrl, /playback\/media/);
+            assert.match(res.body.MediaSources[0].TranscodingUrl, /AllowVideoStreamCopy=false&AllowAudioStreamCopy=false/);
             assert.equal(res.body.MediaSources[0].Path, undefined);
             assert.equal(res.body.MediaSources[0].MediaStreams[0].Width, 640);
             const subtitle = res.body.MediaSources[0].MediaStreams.find((stream: any) => stream.Type === 'Subtitle');

@@ -18,7 +18,7 @@ await run('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=64
 const settings = { ffmpeg: {}, streaming: { cacheDirectory: path.join(directory, 'cache'), encoderMode: 'segment' as 'adaptive' | 'segment' | 'window' }, transcoding: {} };
 const service = new PlaybackService({ config: settings } as unknown as Oblecto);
 const create = service.create.bind(service);
-service.create = (file, owner, _userId, options) => create(file, owner, null, options);
+service.create = (file, owner, _userId, ...args) => create(file, owner, null, ...args);
 User.findByPk = (async (id: number) => ({ id, password: null }) as User) as typeof User.findByPk;
 File.findByPk = (async () => ({ id: 1, path: path.join(directory, 'source.mp4'), extension: 'mp4', host: 'local' })) as typeof File.findByPk;
 await build({ entryPoints: ['tests/browser/entry.js'], bundle: true, format: 'esm', outfile: path.join(directory, 'entry.js') });

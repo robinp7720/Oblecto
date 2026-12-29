@@ -410,6 +410,12 @@ export default (server: Application, embyEmulation: EmbyEmulation): void => {
 
         const session = await embyPlayback(embyEmulation, req, file, playSessionId);
         const playback = embyEmulation.oblecto.playback.describe(session);
+        // jellyfin-web reads these flags from the URL to avoid retrying an
+        // already fully encoded stream after a second decoder failure.
+        const encoded = session.plan.method === 'transcode';
+        const transcodeUrl = encoded
+            ? `${playback.mediaUrl}&AllowVideoStreamCopy=false&AllowAudioStreamCopy=false`
+            : playback.mediaUrl;
         const sources = createMediaSources([file]).map(source => ({
             ...source,
             Path: undefined,
@@ -426,10 +432,10 @@ export default (server: Application, embyEmulation: EmbyEmulation): void => {
 };
             }),
             SupportsDirectPlay: session.plan.method === 'direct',
-            SupportsDirectStream: session.plan.method === 'direct',
+            SupportsDirectStream: session.plan.method === 'direct' && String(getRequestValue(req, 'EnableDirectStream')).toLowerCase() !== 'false',
             SupportsTranscoding: true,
             DirectStreamUrl: session.plan.method === 'direct' ? playback.mediaUrl : undefined,
-            TranscodingUrl: session.plan.method !== 'direct' ? playback.mediaUrl : undefined,
+            TranscodingUrl: session.plan.method !== 'direct' ? transcodeUrl : undefined,
             TranscodingSubProtocol: 'hls',
             TranscodingContainer: 'ts',
             DefaultAudioStreamIndex: session.plan.audio?.index ?? -1,

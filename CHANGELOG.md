@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Streaming reliability
+
+- Copied H.264 streams trim packets at keyframe boundaries. HLS avoids extra segments for audio padding or late subtitles and budgets for AAC and transport overhead on slow links.
+- Playback setup tolerates cold probes. Changing sources cancels obsolete requests. Forced-only subtitles respect the selected language and a browser blocking autoplay no longer triggers a conversion.
+- Closing the player saves the last position. Ended playback releases its session after a short replay period. Progress writes follow receipt order and changing tracks without a position keeps the latest reported time.
+- Single long downloads keep their sessions active. Abandoned segment requests release encoder capacity. Federated playback cancels blocked transfers and keeps long timelines on the origin.
+- Jellyfin clients can disable stream copy during decoder recovery. A new [two-viewer benchmark](docs/STREAMING.md#concurrent-playback) measures playback through a seek, quality switch and bandwidth drop.
+
 ### Sign-in
 
 - The web sign-in page now has larger fields, a show-password button and a coral **Sign in** button with a progress indicator. The current server appears below the form. Choose **Change** to edit the address.

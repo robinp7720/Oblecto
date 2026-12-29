@@ -1,9 +1,9 @@
-import axios from '../../Oblecto-Web/node_modules/axios/index.js'
-import SessionClient from '../../Oblecto-Web/src/oblecto-client/src/SessionClient.js'
+import OblectoSession from '../../Oblecto-Web/src/oblecto-client/src/OblectoSession.js'
 import PlaybackController, { browserCapabilities } from '../../Oblecto-Web/src/playback/PlaybackController.js'
 const video = document.querySelector('video')
-const client = new SessionClient({ axios: axios.create({ baseURL: location.origin, headers: { Authorization: `Bearer ${window.token}` } }) })
-window.controller = new PlaybackController(client, state => {
+const client = new OblectoSession(location.origin)
+client.axios.defaults.headers.common.Authorization = `Bearer ${window.token}`
+window.controller = new PlaybackController(client.sessions, state => {
   window.playbackState = { ...window.playbackState, ...state }
   document.querySelector('#error').textContent = window.playbackState.error || ''
 })

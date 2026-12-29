@@ -10,9 +10,7 @@ import type Oblecto from '../oblecto/index.js';
 import { File } from '../../models/file.js';
 import { PlaybackError } from './types.js';
 import type { PlaybackOptions } from './types.js';
-import type {PlaybackSession,
-    RemotePlayback,
-    RemoteSessionData} from './PlaybackService.js';
+import type { PlaybackSession, RemotePlayback, RemoteResults } from './PlaybackService.js';
 
 type Payload = {
     version?: number;
@@ -235,7 +233,9 @@ export function acceptPlaybackPeer(
             await peer.send({
                 op: 'result',
                 id: message.id,
-                payload: serialize(session)
+                // Heartbeat and stop need only an acknowledgement. Older receivers
+                // already ignore these payloads and read just the plan on update.
+                payload: message.op === 'update' ? serialize(session, false) : undefined
             });
         })().catch((error) => respondError(message, error));
         trackWork?.(operation);
@@ -252,11 +252,13 @@ export function acceptPlaybackPeer(
             }
     });
 }
-const serialize = (s: PlaybackSession) => ({
+const serialize = (s: PlaybackSession, includeMedia = true) => ({
     sessionId: s.sessionId,
     revision: s.revision,
-    media: { ...s.media, path: '' },
-    plan: s.plan
+    ...(includeMedia ? { media: { ...s.media, path: '' } } : {}),
+    // The origin builds playlists and serves each segment. Copying its timeline
+    // into control replies would overflow the frame header for long videos.
+    plan: { ...s.plan, boundaries: [] }
 });
 
 export async function connectPlaybackPeer(
@@ -282,13 +284,15 @@ export async function connectPlaybackPeer(
         }
     });
     type Pending = {
-        resolve: (value: RemoteSessionData) => void;
+        op: string;
+        resolve: (value: unknown) => void;
         reject: (error: Error) => void;
         timer: NodeJS.Timeout;
         response?: Response;
         chunks?: Buffer[];
         playlist?: boolean;
         onFirstByte?: () => void;
+        onTransfer?: () => void;
     };
     const requests = new Map<string, Pending>();
     let authenticated = false;
@@ -381,6 +385,8 @@ export async function connectPlaybackPeer(
                     pending.response!.once('drain', done);
                     pending.response!.once('close', done);
                 });
+            if (bytes.length && !pending.response.destroyed && pending.response.statusCode < 400)
+                pending.onTransfer?.();
         } else if (['end', 'result', 'error'].includes(message.op)) {
             requests.delete(message.id!);
             clearTimeout(pending.timer);
@@ -409,9 +415,11 @@ export async function connectPlaybackPeer(
                     );
                 else pending.response.end();
             }
-            const result = message.payload as RemoteSessionData;
-            if (result?.revision) revision = result.revision;
-            pending.resolve(result);
+            if (pending.op === 'create' || pending.op === 'update') {
+                const result = message.payload as RemoteResults['update'];
+                if (result?.revision) revision = result.revision;
+                pending.resolve(result);
+            } else pending.resolve(undefined);
         }
     });
     socket.once('secureConnect', () => {
@@ -432,8 +440,12 @@ export async function connectPlaybackPeer(
         socket.destroy();
         throw error;
     }
-    const request = (op: string, payload: unknown, response?: Response, onFirstByte?: () => void) =>
-        new Promise<RemoteSessionData>((resolve, reject) => {
+    const request = (
+        op: string, payload: unknown, signal?: AbortSignal, response?: Response,
+        onFirstByte?: () => void, onTransfer?: () => void
+    ): Promise<unknown> => {
+        let cancel: () => void;
+        const work = new Promise<unknown>((resolve, reject) => {
             const id = randomUUID();
             const timer = setTimeout(() => {
                 requests.delete(id);
@@ -447,20 +459,32 @@ export async function connectPlaybackPeer(
                 );
             }, 60000);
             requests.set(id, {
+                op,
                 resolve,
                 reject,
                 timer,
                 response,
-                onFirstByte
+                onFirstByte,
+                onTransfer
             });
-            const cancel = () => {
+            cancel = () => {
                 if (requests.delete(id)) {
                     clearTimeout(timer);
                     void peer.send({ op: 'cancel', id }).catch(() => {});
-                    resolve(undefined as unknown as RemoteSessionData);
+                    // Closing a blocked HTTP writer also releases the frame
+                    // reader's drain wait so it can process the next result.
+                    if (response) {
+                        response.destroy();
+                        resolve(undefined);
+                    } else reject(new PlaybackError('CANCELLED', 'Remote request cancelled', 499));
                 }
             };
+            signal?.addEventListener('abort', cancel, { once: true });
             response?.once('close', cancel);
+            if (signal?.aborted === true || response?.destroyed === true) {
+                cancel();
+                return;
+            }
             void peer
                 .send({
                     op,
@@ -477,9 +501,16 @@ export async function connectPlaybackPeer(
                     );
                 });
         });
+        return work.finally(() => {
+            signal?.removeEventListener('abort', cancel);
+            response?.removeListener('close', cancel);
+        });
+    };
     return {
-        request,
-        async serve(sessionId, asset, req, res, onFirstByte) {
+        request<Op extends keyof RemoteResults>(op: Op, payload: unknown, signal?: AbortSignal) {
+            return request(op, payload, signal) as Promise<RemoteResults[Op]>;
+        },
+        async serve(sessionId, asset, req, res, onFirstByte, signal, onTransfer) {
             res.locals.playbackToken = req.query?.token;
             await request(
                 'serve',
@@ -490,8 +521,10 @@ export async function connectPlaybackPeer(
                     method: req.method,
                     range: req.headers.range
                 },
+                signal,
                 res,
-                onFirstByte
+                onFirstByte,
+                onTransfer
             );
         },
         close() {

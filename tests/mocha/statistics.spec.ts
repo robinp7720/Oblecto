@@ -194,7 +194,10 @@ describe('Statistics persistence and API', () => {
         await service.begin(id, owner.id, file, 'jellyfin', 0, { ...identity, itemId: movie.id });
         const playback = { sessionId: 'lease', statisticsId: id, owner: 'emby:jellyfin-token', revision: 1 };
         emby.oblecto.playback.sessions.set('lease', playback as never);
-        emby.oblecto.playback.report = async (_session, report) => service.report(id, report, 100, 'direct');
+        emby.oblecto.playback.report = async (_session, report) => {
+            assert.ok(report.position !== undefined);
+            await service.report(id, report, 100, 'direct');
+        };
         emby.oblecto.playback.stop = async () => service.end(id);
         upsertPlaybackEntry(emby, 'jellyfin-token', { playSessionId: 'managed', statisticsId: id, streamSessionId: 'lease' });
         await service.report(id, { position: 0, paused: false }, 100, 'direct');

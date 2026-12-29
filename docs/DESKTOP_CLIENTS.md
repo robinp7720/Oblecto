@@ -225,7 +225,7 @@ session = await api.request("PATCH", `/playback/sessions/${session.sessionId}`, 
 });
 ```
 
-Explicit position matters: omitted PATCH position can reuse the original option even after progress has advanced. Do not submit parallel PATCH requests with the same revision. Old media URLs return 409 after a revision change (thumbnail sheets are the exception). Create a new session to change files.
+Omitting the PATCH position preserves the latest position known to the server. Send the actual player time when it has advanced since the last report. Do not submit parallel PATCH requests with the same revision. Old media URLs return 409 after a revision change (thumbnail sheets are the exception). Create a new session to change files.
 
 A late create/update response must not replace a newer playback choice. Use a monotonically increasing local generation or equivalent state guard; dispose of obsolete sessions whose creation succeeded. HTTP cancellation alone does not guarantee the server undid a creation.
 
@@ -246,7 +246,7 @@ await api.request("POST", `/playback/sessions/${session.sessionId}/progress`, {
 
 Keep sending paused heartbeats if the session should remain available. GET descriptor polling does not extend its idle lease. Media requests, updates and progress touch the lease; default idle expiry is 30 minutes. Server restart discards sessions. Desktop sleep can outlast the lease; recreate from the last local absolute position on 404.
 
-For more accurate statistics, also send cumulative `activeSeconds`, `playedRanges` and increasing `sequence`, plus `playbackRate`. Sample a monotonic clock; count active wall time only while media advances, and never claim a seek gap as viewed coverage. Merge ranges, at most 1024 pairs. Keep counters across revisions; reset for a new session. Send `failed: true` once for a terminal client error. Optional telemetry validation does not replace ordered resume writes: queue progress requests serially and stop obsolete producers.
+For more accurate statistics, also send cumulative `activeSeconds`, `playedRanges` and increasing `sequence`, plus `playbackRate`. Sample a monotonic clock; count active wall time only while media advances, and never claim a seek gap as viewed coverage. Merge ranges, at most 1024 pairs. Keep counters across revisions; reset for a new session. Send `failed: true` once for a terminal client error. If metadata never loaded, omit `position` in that failure report to preserve resume progress. Optional telemetry validation does not replace ordered resume writes: queue progress requests serially and stop obsolete producers.
 
 On close/stop/end, await final progress **before** DELETE. Deletion alone saves no new position. Dispose the decoder/HLS instance and event listeners, clear timers, and publish realtime idle. Repeated DELETE succeeds with 204; deleting another user's live session returns 404. If the app crashes, the lease eventually releases resources.
 

@@ -84,14 +84,29 @@ export default (server: Express, oblecto: Oblecto): void => {
                     404
                 );
             const { fileId: _fileId, ...options } = body(req);
+            if (res.destroyed) return;
+            const viewer = new AbortController();
+            const cancel = (): void => viewer.abort();
+            res.once('close', cancel);
             const session = await oblecto.playback.create(
                 file,
                 identity,
                 Number(identity.slice(5)),
                 options,
                 undefined,
-                requestedAt
-            );
+                requestedAt,
+                viewer.signal
+            ).finally(() => res.off('close', cancel));
+            // A cold probe may outlive this request. Leave the shared probe
+            // alone, but revoke this viewer's lease if it never reached them.
+            if (res.destroyed) {
+                await oblecto.playback.stop(session, 'cancelled');
+                return;
+            }
+            res.once('close', () => {
+                if (!res.writableFinished)
+                    void oblecto.playback.stop(session, 'cancelled').catch(() => {});
+            });
             res.status(201).send(oblecto.playback.describe(session));
         }
     );

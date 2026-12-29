@@ -43,7 +43,8 @@ export async function sendFile(
     file: string,
     mime: string,
     signal?: AbortSignal,
-    onFirstByte?: () => void
+    onFirstByte?: () => void,
+    onTransfer?: () => void
 ): Promise<void> {
     const { size } = await fs.stat(file).catch(() => {
         throw new PlaybackError('MEDIA_NOT_FOUND', 'Media file is unavailable', 404);
@@ -72,8 +73,11 @@ export async function sendFile(
     const stream = createReadStream(file, range ?? undefined);
     if (onFirstByte) stream.once('data', onFirstByte);
     try {
-        if (signal) await pipeline(stream, res, { signal });
-        else await pipeline(stream, res);
+        const transfer = pipeline(stream, res, { signal });
+        // Register after pipe's write handler. Backpressure pauses data events
+        // while a slow or disconnected reader is no longer consuming bytes.
+        if (onTransfer) stream.on('data', onTransfer);
+        await transfer;
     } catch (error) {
         if (!res.destroyed && !signal?.aborted) throw error;
     }

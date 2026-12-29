@@ -15,6 +15,7 @@ import { AssetDelivery } from './AssetDelivery.js';
 import { SegmentEncoder } from './SegmentEncoder.js';
 import { saveProgress } from './progress.js';
 import { MediaPreparation } from './MediaPreparation.js';
+import { waitFor } from './metadataCache.js';
 import logger from '../../submodules/logger/index.js';
 
 type ServiceDependencies = Dependencies<'mediaAnalyser' | 'statistics', 'ffmpeg' | 'streaming' | 'transcoding'>;
@@ -25,14 +26,24 @@ export type RemoteSessionData = {
     media: Media;
     plan: PlaybackPlan;
 };
+export type RemoteResults = {
+    create: RemoteSessionData;
+    update: Pick<RemoteSessionData, 'sessionId' | 'revision' | 'plan'>;
+    heartbeat: void;
+    stop: void;
+};
+type PlaybackReport = (StatisticsReport & { revision: number }) |
+    { revision: number; failed: true; position?: undefined };
 export type RemotePlayback = {
-    request(operation: string, payload: unknown): Promise<RemoteSessionData>;
+    request<Op extends keyof RemoteResults>(operation: Op, payload: unknown, signal?: AbortSignal): Promise<RemoteResults[Op]>;
     serve(
         sessionId: string,
         asset: string,
         req: Request,
         res: Response,
-        onFirstByte?: () => void
+        onFirstByte?: () => void,
+        signal?: AbortSignal,
+        onTransfer?: () => void
     ): Promise<void>;
     close(): void;
 };
@@ -66,7 +77,9 @@ export class PlaybackSession {
     signal = new AbortController();
     operations = new Set<Promise<unknown>>();
     mutation: Promise<unknown> = Promise.resolve();
-    remote?: { client: RemotePlayback; id: string };
+    writes: Promise<void> = Promise.resolve();
+    progressTarget?: { type: 'movie' | 'episode'; id: number };
+    remote?: { client: RemotePlayback; id: string; heartbeat?: Promise<void> };
     constructor(
         readonly owner: string,
         readonly userId: number | null,
@@ -74,13 +87,19 @@ export class PlaybackSession {
         public options: PlaybackOptions,
         public media: Media,
         public plan: PlaybackPlan,
-        readonly statisticsId: string = randomUUID()
+        readonly statisticsId: string = randomUUID(),
+        private readonly transferIntervalMs = 1000
     ) {
         this.position = options.position ?? 0;
     }
     touch(): void {
         this.updatedAt = Date.now();
     }
+    /** A single external GET can last for hours without another control request. */
+    readonly transferActivity = (): void => {
+        const now = Date.now();
+        if (now - this.updatedAt >= this.transferIntervalMs) this.updatedAt = now;
+    };
 }
 export class PlaybackService {
     readonly sessions = new Map<string, PlaybackSession>();
@@ -94,7 +113,7 @@ export class PlaybackService {
     private pendingPeers = new Set<RemotePlayback>();
     private readonly delivery: AssetDelivery;
     private readonly preparation: MediaPreparation<File>;
-    private creation = new Set<Promise<PlaybackSession>>();
+    private creation = new Set<Promise<unknown>>();
     remoteFactory?: (host: string) => Promise<RemotePlayback>;
     constructor(readonly oblecto: ServiceDependencies) {
         const config = oblecto.config.streaming;
@@ -180,7 +199,8 @@ export class PlaybackService {
         userId: number | null,
         options: PlaybackOptions = {},
         statisticsId: string = randomUUID(),
-        requestedAt = performance.now()
+        requestedAt = performance.now(),
+        viewer?: AbortSignal
     ): Promise<PlaybackSession> {
         const valid = validateOptions(options);
         const promise = (async () => {
@@ -188,7 +208,7 @@ export class PlaybackService {
             await this.oblecto.statistics?.begin(statisticsId, userId, file, owner.startsWith('emby:') ? 'jellyfin' : 'web', valid.position);
             try {
                 const statisticsMs = performance.now() - statisticsAt;
-                const session = await this.createSession(file, owner, userId, valid, statisticsId);
+                const session = await this.createSession(file, owner, userId, valid, statisticsId, viewer);
                 session.startedMonotonic = requestedAt;
                 session.createdAt = Date.now() - (performance.now() - requestedAt);
                 session.timings.lookupMs = statisticsAt - requestedAt;
@@ -196,6 +216,10 @@ export class PlaybackService {
                 session.timings.preparationMs = performance.now() - requestedAt;
                 return session;
             } catch (error) {
+                if (viewer?.aborted === true) {
+                    await this.oblecto.statistics?.end(statisticsId, 'cancelled');
+                    throw error;
+                }
                 await this.oblecto.statistics?.failure(statisticsId, error instanceof PlaybackError ? error.code : 'PREPARATION_FAILED');
                 await this.oblecto.statistics?.end(statisticsId, 'failed');
                 throw error;
@@ -212,8 +236,11 @@ export class PlaybackService {
         owner: string,
         userId: number | null,
         options: PlaybackOptions,
-        statisticsId: string
+        statisticsId: string,
+        viewer?: AbortSignal
     ): Promise<PlaybackSession> {
+        if (viewer?.aborted === true) throw new PlaybackError('CANCELLED', 'Viewer left during preparation', 499);
+        const signal = viewer ? AbortSignal.any([viewer, this.lifetime.signal]) : this.lifetime.signal;
         if (this.closing)
             throw new PlaybackError(
                 'SERVER_CAPACITY',
@@ -229,7 +256,7 @@ export class PlaybackService {
                     503
                 );
             const client = await this.remoteFactory(file.host);
-            if (this.closing) {
+            if (signal.aborted) {
                 client.close();
                 throw new PlaybackError(
                     'CANCELLED',
@@ -242,7 +269,7 @@ export class PlaybackService {
                 const data = await client.request('create', {
                     fileId: file.path,
                     options
-                });
+                }, signal);
                 session = new PlaybackSession(
                     owner,
                     userId,
@@ -250,7 +277,8 @@ export class PlaybackService {
                     options,
                     data.media,
                     data.plan,
-                    statisticsId
+                    statisticsId,
+                    Math.min(1000, this.idleMs / 4)
                 );
                 session.remote = { client, id: data.sessionId };
             } catch (error) {
@@ -261,13 +289,17 @@ export class PlaybackService {
             }
         } else {
             const probeAt = performance.now();
-            const media = await this.probe(file);
+            // Probes and scans are shared. Disconnect only this viewer's wait.
+            const probe = this.probe(file);
+            this.creation.add(probe);
+            void probe.finally(() => this.creation.delete(probe)).catch(() => {});
+            const media = await waitFor(probe, signal);
             const probeMs = performance.now() - probeAt;
             const planAt = performance.now();
             const plan = await this.prepare(
                 media,
                 options,
-                this.lifetime.signal
+                signal
             );
             session = new PlaybackSession(
                 owner,
@@ -276,7 +308,8 @@ export class PlaybackService {
                 options,
                 media,
                 plan,
-                statisticsId
+                statisticsId,
+                Math.min(1000, this.idleMs / 4)
             );
             session.timings.probeMs = probeMs;
             session.timings.planMs = performance.now() - planAt;
@@ -355,15 +388,19 @@ export class PlaybackService {
                         'Playback session has changed',
                         409
                     );
-                const next = validateOptions({ ...s.options, ...options });
-            if (options.subtitleMode !== undefined && options.subtitleStreamIndex === undefined) delete next.subtitleStreamIndex;
+                const next = validateOptions({
+                    ...s.options,
+                    ...options,
+                    position: options.position === undefined ? s.position : options.position
+                });
+                if (options.subtitleMode !== undefined && options.subtitleStreamIndex === undefined) delete next.subtitleStreamIndex;
                 let plan: PlaybackPlan;
                 if (s.remote) {
                     const data = await s.remote.client.request('update', {
                         sessionId: s.remote.id,
                         options: next,
                         revision
-                    });
+                    }, s.signal.signal);
                     plan = data.plan;
                 } else
                     plan = await this.prepare(s.media, next, s.signal.signal);
@@ -376,6 +413,13 @@ export class PlaybackService {
                 const old = `${s.sessionId}/${s.revision}/`;
                 s.signal.abort();
                 await Promise.allSettled(s.operations);
+                // A concurrent stop removes the session permanently, even while the old
+                // revision's signal is already aborted and we are draining its readers.
+                const ensureActive = (): void => {
+                    if (this.closing || !this.sessions.has(s.sessionId))
+                        throw new PlaybackError('SESSION_EXPIRED', 'Playback session has ended', 404);
+                };
+                ensureActive();
                 s.signal = new AbortController();
                 s.revision++;
                 s.options = next;
@@ -385,21 +429,24 @@ export class PlaybackService {
                 s.delivery.bufferedSeconds = 0;
                 this.scheduler.setUrgent(s.sessionId, false);
                 s.position = Math.min(
-                    next.position ?? s.position,
+                    options.position ?? s.position,
                     s.media.duration
                 );
+                next.position = s.position;
                 await this.oblecto.statistics?.revise(s.statisticsId, s.position, s.revision, s.plan.method);
+                ensureActive();
                 s.state = 'ready';
                 s.failure = null;
                 s.touch();
                 await this.cache.remove(old);
+                ensureActive();
             });
         s.mutation = operation;
         return operation;
     }
     report(
         s: PlaybackSession,
-        data: StatisticsReport & { revision: number }
+        data: PlaybackReport
     ): Promise<void> {
         const promise = this.saveReport(s, data);
         s.operations.add(promise);
@@ -410,14 +457,20 @@ export class PlaybackService {
     }
     private async saveReport(
         s: PlaybackSession,
-        data: StatisticsReport & { revision: number }
+        data: PlaybackReport
     ): Promise<void> {
-        if (data.revision !== s.revision)
+        if (s.signal.signal.aborted || data.revision !== s.revision)
             throw new PlaybackError(
                 'STALE_REVISION',
                 'Playback session has changed',
                 409
             );
+        if (data.position === undefined && data.failed === true) {
+            // A player can fail before metadata loads. Zero is not a valid resume
+            // estimate in that case, and there is no watch time to credit.
+            await this.oblecto.statistics?.failure(s.statisticsId, 'CLIENT_FAILED');
+            return;
+        }
         if (
             !Number.isFinite(data.position) ||
             data.position < 0 ||
@@ -442,37 +495,44 @@ export class PlaybackService {
         if (s.timings.firstPlaybackMs === null && Number.isFinite(data.firstPlaybackMs) && data.firstPlaybackMs! >= 0 && data.firstPlaybackMs! <= 24 * 60 * 60 * 1000) {
             s.timings.firstPlaybackMs = data.firstPlaybackMs!;
         }
-        if (s.remote)
-            await s.remote.client.request('heartbeat', {sessionId: s.remote.id});
-        await this.persist(s, data.position, data.revision);
-        await this.oblecto.statistics?.report(s.statisticsId, data, s.media.duration, s.plan.method);
-        if (data.failed === true) await this.oblecto.statistics?.failure(s.statisticsId, 'CLIENT_FAILED');
+        const remote = s.remote;
+        if (remote && !remote.heartbeat) {
+            // Peer health must not delay local resume saves or a final stop.
+            const signal = s.signal.signal;
+            const heartbeat = remote.client.request('heartbeat', { sessionId: remote.id }, signal)
+                .catch(() => {
+                    if (!signal.aborted) s.failure = 'REMOTE_UNAVAILABLE';
+                }).finally(() => {
+                    s.operations.delete(heartbeat);
+                    remote.heartbeat = undefined;
+                });
+            remote.heartbeat = heartbeat;
+            s.operations.add(heartbeat);
+        }
+        // Serialize before any item lookup. A slow lookup must not let an earlier
+        // report overwrite a later position, including an intentional seek back.
+        s.writes = s.writes.catch(() => {}).then(async () => {
+            await this.persist(s, data.position);
+            await this.oblecto.statistics?.report(s.statisticsId, data, s.media.duration, s.plan.method);
+            if (data.failed === true) await this.oblecto.statistics?.failure(s.statisticsId, 'CLIENT_FAILED');
+        });
+        await s.writes;
     }
     private async persist(
         s: PlaybackSession,
-        position: number,
-        revision: number
+        position: number
     ): Promise<void> {
         if (s.userId === null) return;
-        const movie = await Movie.findOne({include: [{ association: 'Files', where: { id: s.file.id } }]});
-        if (revision !== s.revision) return;
-        if (movie)
-            return saveProgress(
-                s.userId,
-                'movie',
-                movie.id,
-                position,
-                s.media.duration
-            );
-        const episode = await Episode.findOne({include: [{ association: 'Files', where: { id: s.file.id } }]});
-        if (episode && revision === s.revision)
-            await saveProgress(
-                s.userId,
-                'episode',
-                episode.id,
-                position,
-                s.media.duration
-            );
+        if (!s.progressTarget) {
+            const movie = await Movie.findOne({ include: [{ association: 'Files', where: { id: s.file.id } }] });
+            if (movie) s.progressTarget = { type: 'movie', id: movie.id };
+            else {
+                const episode = await Episode.findOne({ include: [{ association: 'Files', where: { id: s.file.id } }] });
+                if (!episode) return;
+                s.progressTarget = { type: 'episode', id: episode.id };
+            }
+        }
+        await saveProgress(s.userId, s.progressTarget.type, s.progressTarget.id, position, s.media.duration);
     }
     async stop(s: PlaybackSession, reason = 'stopped'): Promise<void> {
         if (!this.sessions.delete(s.sessionId)) return;
@@ -482,7 +542,7 @@ export class PlaybackService {
         await Promise.allSettled([s.mutation, ...s.operations]);
         if (s.remote) {
             await s.remote.client
-                .request('stop', { sessionId: s.remote.id })
+                .request('stop', { sessionId: s.remote.id }, AbortSignal.timeout(2000))
                 .catch(() => {});
             s.remote.client.close();
         }
