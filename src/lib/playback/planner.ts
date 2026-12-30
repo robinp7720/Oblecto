@@ -250,6 +250,18 @@ function lowVideoBitrate(limit: number | undefined, audioBitrate: number): numbe
     return low;
 }
 
+/** Keep the playlist and all encoders within the advertised H.264 Level 4.0 frame budget. */
+export function renditionResolution(plan: PlaybackPlan, targetHeight: number): { width: number; height: number } | null {
+    const { width = 0, height = 0 } = plan.video ?? {};
+    if (width <= 0 || height <= 0 || targetHeight <= 0) return null;
+    if (trackOperations(plan).video !== 'encode') return { width, height };
+
+    // Scaling a cropped widescreen movie to 1080 pixels tall can exceed 1920 pixels across.
+    const scale = Math.min(1, 1920 / width, targetHeight / height);
+    const even = (pixels: number): number => Math.max(2, Math.round(pixels * scale / 2) * 2);
+    return { width: even(width), height: even(height) };
+}
+
 export function renditionBandwidth(plan: PlaybackPlan, bitrate: number): { average: number; peak: number } {
     if (trackOperations(plan).video === 'encode') return encodedBandwidth(bitrate, plan.audio ? plan.audioBitrate ?? 128000 : 0);
     const average = Math.ceil(bitrate);

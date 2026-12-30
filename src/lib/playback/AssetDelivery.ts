@@ -8,7 +8,7 @@ import type { SegmentWindows } from './windows.js';
 import type { SegmentEncoder } from './SegmentEncoder.js';
 import { run, type Scheduler } from './process.js';
 import { PlaybackError } from './types.js';
-import { renditionBandwidth, renditionCodecs, trackOperations } from './planner.js';
+import { renditionBandwidth, renditionCodecs, renditionResolution, trackOperations } from './planner.js';
 import { sendFile } from './http.js';
 
 export interface DeliveryDependencies {
@@ -94,10 +94,15 @@ export class AssetDelivery {
                 plan.subtitle && !plan.burnSubtitles
                     ? [`#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="Subtitles",DEFAULT=YES,AUTOSELECT=YES,URI="${link('subtitles.m3u8')}"`]
                     : [];
-            const variants = plan.renditions.flatMap((r) => [
-                `#EXT-X-STREAM-INF:BANDWIDTH=${renditionBandwidth(plan, r.bitrate).peak},AVERAGE-BANDWIDTH=${renditionBandwidth(plan, r.bitrate).average},CODECS="${renditionCodecs(plan)}"${plan.video && r.height ? `,RESOLUTION=${Math.floor(((plan.video.width ?? 640) * r.height) / (plan.video.height ?? 360) / 2) * 2}x${r.height}` : ''}${tracks.length ? ',SUBTITLES="subs"' : ''}`,
-                link(`${r.id}.m3u8`)
-            ]);
+            const variants = plan.renditions.flatMap((r) => {
+                const { peak, average } = renditionBandwidth(plan, r.bitrate);
+                const size = renditionResolution(plan, r.height);
+                const resolution = size ? `,RESOLUTION=${size.width}x${size.height}` : '';
+                return [
+                    `#EXT-X-STREAM-INF:BANDWIDTH=${peak},AVERAGE-BANDWIDTH=${average},CODECS="${renditionCodecs(plan)}"${resolution}${tracks.length ? ',SUBTITLES="subs"' : ''}`,
+                    link(`${r.id}.m3u8`)
+                ];
+            });
             res.type('application/vnd.apple.mpegurl').send(
                 [
                     '#EXTM3U',

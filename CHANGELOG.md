@@ -9,6 +9,7 @@
 
 ### Streaming reliability
 
+- Fixed a playback error in Safari when resuming transcoded video near a segment boundary. Widescreen transcodes now fit within 1920×1080 and the HLS playlist reports their actual dimensions.
 - Copied H.264 streams trim packets at keyframe boundaries. HLS avoids extra segments for audio padding or late subtitles and budgets for AAC and transport overhead on slow links.
 - Playback setup tolerates cold probes. Changing sources cancels obsolete requests. Forced-only subtitles respect the selected language and a browser blocking autoplay no longer triggers a conversion.
 - Closing the player saves the last position. Ended playback releases its session after a short replay period. Progress writes follow receipt order and changing tracks without a position keeps the latest reported time.

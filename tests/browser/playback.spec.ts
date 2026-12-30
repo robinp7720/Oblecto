@@ -81,6 +81,13 @@ test('adaptive playback seeks across qualities without resetting absolute positi
     await page.waitForFunction(() => document.querySelector('video')!.currentTime > 8.2 && document.querySelector('video')!.currentTime < 12);
     await expect(page.locator('#error')).toHaveText('');
 });
+test('adaptive HLS resumes just before a segment boundary and plays through the next segment', async ({ page, request }) => {
+    await request.post('/debug/encoder', { data: { mode: 'adaptive' } });
+    await page.evaluate(() => (window as any).start('auto', 23.86));
+    await page.waitForFunction(() => (window as any).playbackState.error || document.querySelector('video')!.currentTime > 26);
+    await expect(page.locator('#error')).toHaveText('');
+    expect(await page.evaluate(() => (window as any).controller.session.method)).toBe('transcode');
+});
 test('rapid source changes discard obsolete sessions', async ({ page, request }) => {
     await page.evaluate(async () => { await Promise.all([(window as any).start('auto', 0), (window as any).start(360, 8)]); });
     await page.waitForFunction(() => document.querySelector('video')!.currentTime > 8.2);

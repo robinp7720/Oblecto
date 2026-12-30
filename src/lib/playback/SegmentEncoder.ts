@@ -2,7 +2,7 @@ import type { IConfig } from '../../interfaces/config.js';
 import type { PlaybackSession } from './PlaybackService.js';
 import type { SegmentCache } from './cache.js';
 import { run } from './process.js';
-import { trackOperations } from './planner.js';
+import { renditionResolution, trackOperations } from './planner.js';
 import { PlaybackError } from './types.js';
 
 export interface EncoderDependencies {
@@ -73,7 +73,11 @@ export class SegmentEncoder {
         const outputArgs = window
             ? ['-f', 'hls', '-hls_time', '2', '-hls_playlist_type', 'vod', '-hls_flags', 'temp_file', '-start_number', String(index), '-hls_segment_filename', `${output}/%d.ts`, `${output}/index.m3u8`]
             : ['-f', 'mpegts', output];
-        const quality = plan.renditions.find((r) => r.id === rendition)!;
+        const target = plan.renditions.find((r) => r.id === rendition)!;
+        const size = renditionResolution(plan, target.height);
+        const height = size?.height ?? target.height;
+        const dimensions = `w=${size?.width ?? -2}:h='min(${height},ih)'`;
+        const quality = { bitrate: target.bitrate, dimensions };
         const args = [
             '-hide_banner',
             '-loglevel',
@@ -95,8 +99,7 @@ export class SegmentEncoder {
         args.push('-sn');
         // Preserve the original subtitle canvas. Otherwise shrink HDR frames
         // before the expensive floating point color conversion and tone map.
-        const earlyResize = plan.hdr && !plan.burnSubtitles && (plan.video?.height ?? 0) > quality.height;
-        const dimensions = `w=-2:h='min(${quality.height},ih)'`;
+        const earlyResize = plan.hdr && !plan.burnSubtitles && (plan.video?.height ?? 0) > height;
         const encode = async (hardware: string | null, device?: 'cuda' | 'vaapi', toneMap?: 'cuda' | 'opencl'): Promise<void> => {
             const command = [...args];
             if (operations.video !== 'encode') {
@@ -318,7 +321,7 @@ export class SegmentEncoder {
         s: PlaybackSession,
         command: string[],
         filters: string[],
-        quality: { height: number; bitrate: number },
+        quality: { bitrate: number; dimensions: string },
         hardware: string | null,
         frames: 'device' | 'resized' | 'source',
         start: number,
@@ -326,8 +329,9 @@ export class SegmentEncoder {
         signal: AbortSignal
     ): Promise<void> {
         const deviceFrames = frames === 'device';
-        if (frames === 'source') filters.push(`scale=w=-2:h='min(${quality.height},ih)'`);
-        filters.push('fps=30');
+        if (frames === 'source') filters.push(`scale=${quality.dimensions}`);
+        // Fractional frame rates can leave the first post-seek frame one tick late.
+        filters.push('fps=30:start_time=0');
         if (!deviceFrames) filters.push('format=yuv420p');
         if (hardware === 'h264_vaapi' && !deviceFrames) {
             command.unshift(
@@ -356,6 +360,9 @@ export class SegmentEncoder {
                 '0'
             );
         command.push(
+            // WebKit can reject reordered frames when resuming inside an HLS segment.
+            // Keep decode and presentation order identical across rendition switches.
+            '-bf', '0',
             '-profile:v', 'main', '-level:v', '4.0',
             '-b:v',
             String(quality.bitrate),
@@ -387,9 +394,8 @@ export class SegmentEncoder {
         // bitrates those repetitions alone can consume 30 kbps.
         if (quality.bitrate < 300000 && outputArgs.includes('mpegts')) command.push('-pat_period', '0.5');
         command.push(
-            // Reserve the same two-frame reorder delay in every TS segment.
-            // Otherwise the muxer shifts only the initial negative DTS to zero
-            // and the first switch can request a fragment already buffered.
+            // Keep the existing timeline offset across renditions. AAC priming
+            // would otherwise cause the muxer to shift only the first segment.
             '-output_ts_offset',
             String(start + 2 / 30),
             '-muxdelay',

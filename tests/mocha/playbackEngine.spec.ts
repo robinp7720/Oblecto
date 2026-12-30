@@ -277,6 +277,32 @@ describe('Real FFmpeg playback delivery', function () {
         assert.equal(metadata.streams[0].color_primaries, 'bt709');
         await service.stop(session);
     });
+    it('keeps widescreen HLS inside Level 4.0 and in presentation order after a seek', async () => {
+        const source = path.join(root, 'widescreen.mkv');
+        await run('ffmpeg', [
+            '-v', 'error', '-f', 'lavfi', '-i', 'color=size=2592x1080:rate=24000/1001',
+            '-t', '4.5', '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '2', source
+        ]);
+        const session = await service.create({ ...file, path: source, extension: 'mkv' } as File, 'alice', null, { quality: 'auto' });
+        try {
+            const prefix = `${base}/${session.sessionId}/1`;
+            const master = await (await fetch(`${prefix}/master.m3u8`)).text();
+            assert.match(master, /RESOLUTION=1920x800\n1080\.m3u8/);
+            const response = await fetch(`${prefix}/1080-1.ts`);
+            assert.equal(response.status, 200);
+            const output = path.join(root, 'widescreen.ts');
+            await fs.writeFile(output, new Uint8Array(await response.arrayBuffer()));
+            const [video] = JSON.parse(await run('ffprobe', [
+                '-v', 'error', '-count_frames', '-show_streams', '-of', 'json', output
+            ])).streams;
+            assert.equal(video.width, 1920);
+            assert.equal(video.height, 800);
+            assert.equal(video.level, 40);
+            assert.equal(video.has_b_frames, 0);
+            assert.equal(Number(video.nb_read_frames), 60);
+            assert.ok(Math.abs(Number(video.start_time) - 2 - 2 / 30) < 0.001);
+        } finally { await service.stop(session); }
+    });
     it('generates seekable adaptive renditions and continuous segment timestamps', async () => {
         const session = await service.create(file, 'alice', null, { quality: 'auto', subtitleStreamIndex: 2 });
         const prefix = `${base}/${session.sessionId}/1`;
