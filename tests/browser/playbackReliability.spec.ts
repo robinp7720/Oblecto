@@ -99,3 +99,48 @@ test('a terminal failure before metadata reports once without overwriting resume
     await page.evaluate(() => (window as any).controller.retry());
     await page.waitForFunction(() => document.querySelector('video')!.currentTime > 17.1);
 });
+
+for (const { mode, quality, failure } of [
+    { mode: 'mobile', quality: 'auto', failure: 'error' },
+    { mode: 'desktop', quality: 'auto', failure: 'stall' },
+    { mode: 'desktop', quality: 360, failure: 'error' }
+]) {
+    test(`iPad ${mode} Safari prefers native HLS and recovers once after a playback ${failure} at ${quality} quality`, async ({ page }) => {
+        const updates: unknown[] = [];
+        page.on('request', req => {
+            if (req.method() === 'PATCH') updates.push(req.postDataJSON());
+        });
+        const initial = await page.evaluate(async ({ mode, quality, failure }) => {
+            Object.defineProperties(navigator, {
+                userAgent: { value: mode === 'desktop' ? 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15)' : 'Mozilla/5.0 (iPad; CPU OS 17_0)' },
+                maxTouchPoints: { value: 5 }
+            });
+            const { controller, start } = window as any;
+            const video = document.querySelector('video')!;
+            const canPlayType = video.canPlayType.bind(video);
+            video.canPlayType = type => type === 'application/vnd.apple.mpegurl' ? 'probably' : canPlayType(type);
+            // Hold the native load at a segment boundary. The fallback uses
+            // the real media element, hls.js and the production server.
+            Object.defineProperty(video, 'src', { configurable: true, writable: true, value: '' });
+            await start(quality, 6.95);
+            const playlist = video.src;
+            const native = !controller.hls;
+            const id = controller.session.sessionId;
+            Reflect.deleteProperty(video, 'src');
+            video.currentTime = 8.02;
+            if (failure === 'error') video.dispatchEvent(new Event('error'));
+            return { native, id, playlist };
+        }, { mode, quality, failure });
+        expect(initial.native).toBe(true);
+        expect(initial.playlist).toMatch(/master\.m3u8\?token=.+#t=6\.95$/);
+        if (failure === 'stall') await page.clock.runFor(15000);
+        await page.waitForFunction(() => (window as any).controller.session?.revision === 2 &&
+            document.querySelector('video')!.currentTime > 8.3);
+        expect(updates).toEqual([expect.objectContaining({ quality: quality === 'auto' ? 480 : quality, position: 8.02, forceHls: true, revision: 1 })]);
+        expect(await page.evaluate(() => (window as any).controller.session.sessionId)).toBe(initial.id);
+        await expect(page.locator('#error')).toHaveText('');
+        await page.evaluate(() => document.querySelector('video')!.dispatchEvent(new Event('error')));
+        await expect(page.locator('#error')).not.toHaveText('');
+        expect(updates).toHaveLength(1);
+    });
+}
